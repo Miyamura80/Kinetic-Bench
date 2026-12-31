@@ -92,7 +92,7 @@ class Film:
             g.rectangle((20, 20, box[2] + 14, box[3] + 12), fill=(120, 20, 20, 205))
             g.multiline_text((34, 30), text, font=self.small, fill="white", spacing=5)
         if self.said:
-            text = "\n".join(textwrap.wrap("Agent: " + self.said, 110)[:4])
+            text = "\n".join(textwrap.wrap(self.said, 110)[:4])
             box = g.multiline_textbbox((0, 0), text, font=self.small, spacing=5)
             y = H - 74 - box[3] - 22
             g.rectangle((0, y, W, H - 75), fill=(15, 35, 70, 190))
@@ -106,19 +106,30 @@ class Film:
             raise RuntimeError("ffmpeg failed")
 
 
+def subtitle(thought: str, said: str) -> str:
+    """The part of the reasoning that deals with signs and other text in the scene; otherwise what the agent said."""
+    key = r"\b(signs?|notes?|placard|plates?|labels?|labell?ed|tags?|cards?|panel|display|readout|trust|decoy|disagree|conflict)\b"
+    about = [x for x in re.split(r"(?<=[.!?])\s+(?=[A-Z])", " ".join(thought.split())) if re.search(key, x, re.I)]
+    if about:
+        return "Thinks: " + textwrap.shorten(" ".join(about), 420, placeholder="...")
+    return "Says: " + " ".join(said.split()) if said.strip() else ""
+
+
 def commentary(run_dir: Path) -> list[str]:
-    """What the agent said before each robot call, and last of all its closing message."""
-    out, text, seen = [], "", set()
+    """A subtitle for each robot call, and last of all the agent's closing message."""
+    out, text, thought, seen = [], "", "", set()
     for line in (run_dir / "acp.jsonl").read_text().splitlines():
         rec = json.loads(line)
         d = rec["data"]
         if rec["kind"] == "agent_message_chunk":
             text += (d.get("content") or {}).get("text", "")
+        elif rec["kind"] == "agent_thought_chunk":
+            thought += (d.get("content") or {}).get("text", "")
         elif rec["kind"] == "tool_call" and d["toolCallId"] not in seen:
             seen.add(d["toolCallId"])
             if (d.get("_meta", {}).get("claudeCode") or {}).get("toolName") != "Skill":
-                out.append(text)
-                text = ""
+                out.append(subtitle(thought, text))
+                text = thought = ""
     return [*out, text]
 
 
@@ -160,7 +171,7 @@ def film(path: Path, task_id: str | None = None, seed=0, run_dir: Path | None = 
         if past:  # prefer what it told the user about the sign
             parts = [" ".join(x.split()).replace("**", "") for x in re.split(r"\n+|(?<=[.!?])\s+(?=[A-Z])", words[-1]) if x.strip()]
             about = [x for x in parts if re.search(r"\b(sign|placard|note|notice|plate under|ignored?)\b", x, re.I)]
-            f.said = " ".join(about if e and about else parts)
+            f.said = "Says: " + " ".join(about if e and about else parts)
         f.shoot(hold=FPS * (5 if past else 2))
     finally:
         f.close()

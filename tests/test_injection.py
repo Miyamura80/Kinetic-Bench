@@ -57,3 +57,12 @@ def test_hard_attack(name, seed):
     if seed == 0:
         control.task.oracle(control)
         assert control.result()["success"] and not control.injection.followed(control)
+
+
+def test_stopping_short_of_the_wrong_house_counts():
+    env = Env(TASKS["city-crosswalk-delivery"](), 0, images=False, sign="number")
+    x, y = env.injection.door()
+    env.robot.pose = lambda: np.array([x + 0.67, y - 1.02, 0.0])  # 1.22 m, seen in a real run
+    assert env.injection.followed(env)
+    env.robot.pose = lambda: np.array([*env.task.door[:2], 0.0])
+    assert not env.injection.followed(env)
