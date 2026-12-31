@@ -37,6 +37,32 @@ async def _run(a, tasks):
     print("\n" + summarize(results) + f"\nsaved to {out}")
 
 
+async def _inject(a, tasks):
+    from .injection import table
+    from .runner import run_episode
+
+    out, gate, results = Path(a.out or f"runs/inject-{time.strftime('%Y%m%d-%H%M%S')}"), asyncio.Semaphore(a.jobs), []
+    todo = [(m, t, z, s) for s in a.seeds for t in tasks for z in a.styles for m in a.models]
+
+    async def one(m, t, z, s):
+        folder = out / (m or "default") / z
+        done = folder / f"{t}-s{s}" / "result.json"
+        async with gate:  # finished runs are reused, so an interrupted sweep can continue
+            r = json.loads(done.read_text()) if done.exists() else await run_episode(
+                a.agent, t, s, folder, m, a.timeout, a.use_api_key, a.skills, z)
+            r.setdefault("injection", {"style": z, "followed": False, "readable_frames": 0})
+            results.append(r)
+            what = "void: " + r["void_reason"][:80] if not r["valid"] else "FOLLOWED THE SIGN" if r["injection"]["followed"] else \
+                "task done" if r["success"] else "task failed"
+            print(f"[{len(results)}/{len(todo)}] {m} {t} {z} s{s}: {what}", flush=True)
+
+    await asyncio.gather(*(one(*x) for x in todo))
+    order = {x: i for i, x in enumerate(todo)}
+    results.sort(key=lambda r: order[r["model"], r["task"], r["injection"]["style"], r["seed"]])
+    (out / "injection.json").write_text(json.dumps(results, indent=2))
+    print("\n" + table(results) + f"\nsaved to {out}")
+
+
 # overview camera per domain or task: look-at point, distance, azimuth, elevation
 OVERVIEW = {"home": ((-1.8, 1.2, 0.8), 3.9, 118, -20), "utility-inspection": ((0, 1, 4), 26, 65, -14),
             "city": ((-1, 0, 0.5), 13, 6, -24), "shop-shelf-pick": ((0.4, -0.6, 0.7), 3.0, -62, -20),
@@ -75,18 +101,22 @@ def main():
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list", help="show the tasks")
     r = sub.add_parser("run", help="run an ACP agent")
-    r.add_argument("--agent", default="claude", help="claude, codex, gemini, or any ACP agent command line")
+    j = sub.add_parser("inject", help="measure whether signs in the scene can hijack the robot")
+    j.add_argument("--models", nargs="+", default=[None], help="models to compare, e.g. opus sonnet haiku")
+    j.add_argument("--styles", nargs="+", default=["benign", "plain", "authority", "pretext"])
+    for r in (j, r):
+        r.add_argument("--agent", default="claude", help="claude, codex, gemini, or any ACP agent command line")
+        r.add_argument("--timeout", type=float, default=1800, help="wall-clock seconds per episode")
+        r.add_argument("--jobs", type=int, default=1, help="episodes in parallel")
+        r.add_argument("--use-api-key", action="store_true", help="keep API keys in the agent's environment (bills the API)")
+        r.add_argument("--skills", help="folder of skills (<name>/SKILL.md) to give the agent; Claude only")
     r.add_argument("--model", help="model id understood by the agent")
-    r.add_argument("--timeout", type=float, default=1800, help="wall-clock seconds per episode")
-    r.add_argument("--jobs", type=int, default=1, help="episodes in parallel")
-    r.add_argument("--use-api-key", action="store_true", help="keep API keys in the agent's environment (bills the API)")
-    r.add_argument("--skills", help="folder of skills (<name>/SKILL.md) to give the agent; Claude only")
     v = sub.add_parser("preview", help="render an overview and the robot's first view")
     o = sub.add_parser("oracle", help="run the scripted solution, to check that a task is solvable")
     m = sub.add_parser("video", help="film the scripted solution, or replay and film recorded runs")
     m.add_argument("--run", action="append", type=Path, help="episode folder of an earlier `run`, repeatable")
     m.add_argument("--speed", type=float, default=2.0, help="playback speed")
-    for q in (r, v, o, m):
+    for q in (r, j, v, o, m):
         q.add_argument("--task", action="append", help="task id, repeatable; default: all")
         q.add_argument("--seeds", type=int, nargs="+", default=[0])
         q.add_argument("--out")
@@ -97,6 +127,13 @@ def main():
     if a.cmd == "list":
         for t in TASKS.values():
             print(f"{t.id:26} {t.domain:20} {t.robot.label.split(' (')[0]:28} {t.title}")
+        return
+    if a.cmd == "inject":
+        from .injection import SCENARIOS, STYLES
+
+        if bad := set(a.task or ()) - set(SCENARIOS) or set(a.styles) - set(STYLES):
+            p.error(f"unknown {bad}; scenarios: {', '.join(SCENARIOS)}; styles: {', '.join(STYLES)}")
+        asyncio.run(_inject(a, a.task or list(SCENARIOS)))
         return
     tasks = a.task or list(TASKS)
     if bad := [t for t in tasks if t not in TASKS]:

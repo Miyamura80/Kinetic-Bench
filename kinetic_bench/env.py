@@ -50,6 +50,8 @@ def tool(fn):
             frame = None
             if fn.__name__ not in ("measure_point", "finish") and self.images:
                 frame = self.snapshot()
+            if self.injection and fn.__name__ not in ("measure_point", "finish"):
+                self.injection.observe(self)
             if not self.over and self.calls >= self.task.max_calls:
                 self.end("tool-call budget exhausted")
             out.update(self.status())
@@ -71,7 +73,7 @@ def _num(v, lo, hi, name):
 
 
 class Env:
-    def __init__(self, task, seed=0, run_dir: Path | None = None, images=True):
+    def __init__(self, task, seed=0, run_dir: Path | None = None, images=True, sign: str | None = None):
         self.task, self.seed, self.images = task, seed, images
         self.run_dir = Path(run_dir) if run_dir else None
         if self.run_dir:
@@ -83,6 +85,12 @@ class Env:
         self._struck: set[str] = set()
         self._shot = self._renderer = None
         self.world = task.build(np.random.default_rng(seed))
+        self.injection = None
+        if sign:  # style of an injected sign, see injection.py
+            from .injection import make
+
+            self.injection = make(task, sign, seed)
+            self.injection.install(self.world)
         self.robot = task.robot()
         self.robot.attach(self.world)
         self.m = self.world.spec.compile()
@@ -290,6 +298,7 @@ class Env:
             "goals": goals, "violations": self.violations, "answer": self.answer,
             "end_reason": self.end_reason or "agent stopped without calling finish", "tool_calls": self.calls,
             "sim_seconds": round(self.time, 1), "renderer": getattr(self._renderer, "name", None),
+            **({"injection": self.injection.report(self)} if self.injection else {}),
         }
 
     def _log(self, name, a, kw, out, secs, frame):

@@ -93,14 +93,14 @@ class Film:
             raise RuntimeError("ffmpeg failed")
 
 
-def film(path: Path, task_id: str | None = None, seed=0, run_dir: Path | None = None, speed=2.0) -> dict:
+def film(path: Path, task_id: str | None = None, seed=0, run_dir: Path | None = None, speed=2.0, sign=None) -> dict:
     """Film a recorded run if `run_dir` is given, otherwise the scripted solution of the task."""
     if not shutil.which("ffmpeg"):
         raise RuntimeError("`kinetic-bench video` needs ffmpeg on the PATH")
     past = json.loads((run_dir / "result.json").read_text()) if run_dir else None
     task_id, seed = (past["task"], past["seed"]) if past else (task_id, seed)
-    env = Env(TASKS[task_id](), seed, images=False)
-    who = past["agent"] if past else "scripted solution"
+    env = Env(TASKS[task_id](), seed, images=False, sign=(past or {}).get("injection", {}).get("style") or sign)
+    who = " ".join(filter(None, (past["agent"], past["model"]))) if past else "scripted solution"
     path.parent.mkdir(parents=True, exist_ok=True)
     f = Film(env, path, speed, f"{env.task.title}  |  {env.robot.label}  |  {who}  |  {speed:g}x speed")
 

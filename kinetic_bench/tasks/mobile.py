@@ -48,7 +48,7 @@ class ShelfPick(Task):
             w.box((x, sy - 0.12, 0.75), (0.04, 0.42, 1.5), STEEL, rough=0.3, metal=1)
         w.box((0, sy - 0.34, 0.75), (2.1, 0.02, 1.5), (0.6, 0.62, 0.64))
         names = [str(n) for n in rng.permutation(list(PRODUCTS))]
-        self.want = str(rng.choice(names))
+        self.want, self.items = str(rng.choice(names)), names
         self.instruction = type(self).instruction.format(product=self.want)
         for i, n in enumerate(names):
             z, x = LEVELS[i // 4], -0.75 + 0.5 * (i % 4)

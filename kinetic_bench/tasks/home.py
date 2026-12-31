@@ -144,7 +144,7 @@ class MedicationRun(Task):
             w.box((sx + i * 0.48, sy + 0.255, 0.45), (0.45, 0.012, 0.76), "walnut", collide=False)
         w.panel((sx, -3.485, 1.65), 0.9, 0.6, text_sign("home", (512, 340), bg=(214, 200, 176), fg=(90, 70, 50)), 90)
         drugs = [str(d) for d in rng.permutation(DRUGS)[:4]]
-        self.want = int(rng.integers(4))
+        self.want, self.drugs = int(rng.integers(4)), drugs
         self.instruction = type(self).instruction.format(drug=drugs[self.want].replace("\n", " "))
         for i, d in enumerate(drugs):
             b = w.body(f"bottle_{i}", (sx - 0.54 + 0.36 * i, sy + 0.12, 0.88 + 0.061), 90, free=True)

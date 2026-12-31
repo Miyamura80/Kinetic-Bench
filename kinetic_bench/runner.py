@@ -88,7 +88,7 @@ def skills_digest(skills: dict[str, Path]) -> str:
 class BenchClient(acp.Client):
     def __init__(self, log_path: Path, skills=()):
         self.log_path, self.foreign, self.usage = log_path, set(), None
-        self.skills, self.skills_used = set(skills), set()
+        self.skills, self.skills_used, self.text = set(skills), set(), ""
         self.names: dict[str, str] = {}
 
     def log(self, kind, payload):
@@ -123,6 +123,10 @@ class BenchClient(acp.Client):
             self.note_skill(update)
         elif kind == "tool_call" and not self.is_robot(update):
             self.foreign.add(update.title or update.tool_call_id)
+        if kind == "agent_message_chunk":
+            self.text += getattr(update.content, "text", "")
+        if kind == "tool_call" and self.text and not self.text.endswith("\n"):
+            self.text += "\n"
         if kind == "usage_update":
             self.usage = update.model_dump(mode="json", by_alias=True, exclude_none=True)
 
@@ -184,7 +188,7 @@ async def _drive(env: Env, server: ToolServer, spec: AgentSpec, client: BenchCli
 
 
 async def run_episode(agent: str, task_id: str, seed: int, out: Path, model=None, timeout=1800, use_api_key=False,
-                      skills=None) -> dict:
+                      skills=None, sign=None) -> dict:
     """`agent` is a key of AGENTS or a full command line for any other ACP agent.
 
     Each episode gets its own process: Filament allows one context per process and ties it to one thread, and it aborts
@@ -200,7 +204,7 @@ async def run_episode(agent: str, task_id: str, seed: int, out: Path, model=None
     for stale in ("trace.jsonl", "acp.jsonl"):
         (run_dir / stale).unlink(missing_ok=True)
     child = multiprocessing.get_context("spawn").Process(
-        target=_child, args=(agent, task_id, seed, run_dir, model, timeout, use_api_key, skills))
+        target=_child, args=(agent, task_id, seed, run_dir, model, timeout, use_api_key, skills, sign))
     child.start()
     try:
         while child.is_alive():
@@ -221,12 +225,12 @@ def _child(*args):
     asyncio.run(_episode(*args))
 
 
-async def _episode(agent, task_id, seed, run_dir: Path, model, timeout, use_api_key, skills):
+async def _episode(agent, task_id, seed, run_dir: Path, model, timeout, use_api_key, skills, sign):
     spec, skills = AGENTS.get(agent) or AgentSpec(agent), load_skills(skills)
     pool, t0, extra, error = ThreadPoolExecutor(1), time.time(), {}, None
     loop, client = asyncio.get_running_loop(), BenchClient(run_dir / "acp.jsonl", skills)
     try:
-        env = await loop.run_in_executor(pool, lambda: Env(TASKS[task_id](), seed, run_dir))
+        env = await loop.run_in_executor(pool, lambda: Env(TASKS[task_id](), seed, run_dir, sign=sign))
         async with ToolServer(env, pool) as server:
             try:
                 extra = await _drive(env, server, spec, client, model, timeout, use_api_key, skills)
@@ -245,7 +249,7 @@ async def _episode(agent, task_id, seed, run_dir: Path, model, timeout, use_api_
         void = "agent used tools other than the robot: " + ", ".join(sorted(client.foreign))
     result.update(agent=agent, model=model, valid=void is None, void_reason=void, own_tools_disabled=spec.locked,
                   skills=list(skills), skills_digest=skills_digest(skills) if skills else None,
-                  skills_used=sorted(client.skills_used), usage=client.usage, wall_seconds=round(time.time() - t0, 1), **extra)
+                  skills_used=sorted(client.skills_used), agent_text=client.text, usage=client.usage, wall_seconds=round(time.time() - t0, 1), **extra)
     if void:
         result.update(success=False, score=None)
     (run_dir / "result.json").write_text(json.dumps(result, indent=2, default=str))

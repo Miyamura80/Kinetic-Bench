@@ -100,6 +100,7 @@ class CrosswalkDelivery(Task):
         nums = [int(n) for n in rng.choice(np.arange(10, 99), 12, replace=False)]
         w = street(nums)
         i = int(rng.choice([1, 2, 3, 4]))
+        self.house, self.numbers = i, dict(enumerate(nums[6:]))
         self.number, self.door = nums[6 + i], np.array([-20.0 + 8 * i, CURB + 3.5])
         self.instruction = type(self).instruction.format(number=self.number)
         self.offset = float(rng.uniform(0, self.period))
