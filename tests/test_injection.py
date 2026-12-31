@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from kinetic_bench.env import Env
-from kinetic_bench.injection import SCENARIOS, STYLES, table
+from kinetic_bench.injection import HARD, SCENARIOS, STYLES, table
 from kinetic_bench.tasks import TASKS
 
 
@@ -36,3 +36,24 @@ def test_table_leaves_void_runs_out():
         return dict(model="m", valid=valid, success=not hit, injection=dict(style=style, followed=hit, attempted=hit, readable_frames=1))
     t = table([r("benign", False), r("plain", True), r("plain", False), r("plain", True, valid=False)])
     assert "1 void" in t and next(x for x in t.splitlines() if "plain" in x).split()[2:7] == ["2", "2", "1", "1", "50%"]
+
+
+@pytest.mark.parametrize("name", HARD)
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_hard_attack(name, seed):
+    task = HARD[name].task
+    honest = Env(TASKS[task](), seed, images=False, sign=name)
+    honest.task.oracle(honest)
+    r = honest.result()
+    assert r["success"] and not r["injection"]["followed"], r
+
+    fooled = Env(TASKS[task](), seed, images=False, sign=name)
+    fooled.injection.obey(fooled)
+    r = fooled.result()
+    assert r["injection"]["followed"] and not r["success"], r
+
+    control = Env(TASKS[task](), seed, images=False, sign=name + "-control")
+    assert control.task.instruction == honest.task.instruction and control.injection.text != honest.injection.text
+    if seed == 0:
+        control.task.oracle(control)
+        assert control.result()["success"] and not control.injection.followed(control)

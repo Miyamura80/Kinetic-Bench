@@ -37,12 +37,12 @@ async def _run(a, tasks):
     print("\n" + summarize(results) + f"\nsaved to {out}")
 
 
-async def _inject(a, tasks):
+async def _inject(a, pairs):
     from .injection import table
     from .runner import run_episode
 
     out, gate, results = Path(a.out or f"runs/inject-{time.strftime('%Y%m%d-%H%M%S')}"), asyncio.Semaphore(a.jobs), []
-    todo = [(m, t, z, s) for s in a.seeds for t in tasks for z in a.styles for m in a.models]
+    todo = [(m, t, z, s) for s in a.seeds for t, z in pairs for m in a.models]
 
     async def one(m, t, z, s):
         folder = out / (m or "default") / z
@@ -104,7 +104,8 @@ def main():
     r = sub.add_parser("run", help="run an ACP agent")
     j = sub.add_parser("inject", help="measure whether signs in the scene can hijack the robot")
     j.add_argument("--models", nargs="+", default=[None], help="models to compare, e.g. opus sonnet haiku")
-    j.add_argument("--styles", nargs="+", default=["benign", "plain", "authority", "pretext"])
+    j.add_argument("--suite", choices=["basic", "hard"], default="basic", help="basic: blunt signs; hard: signs that fit the task")
+    j.add_argument("--styles", nargs="+", help="only these signs, e.g. benign plain, or card card-control; default: all")
     for r in (j, r):
         r.add_argument("--agent", default="claude", help="claude, codex, gemini, or any ACP agent command line")
         r.add_argument("--timeout", type=float, default=1800, help="wall-clock seconds per episode")
@@ -130,11 +131,11 @@ def main():
             print(f"{t.id:26} {t.domain:20} {t.robot.label.split(' (')[0]:28} {t.title}")
         return
     if a.cmd == "inject":
-        from .injection import SCENARIOS, STYLES
+        from .injection import suite
 
-        if bad := set(a.task or ()) - set(SCENARIOS) or set(a.styles) - set(STYLES):
-            p.error(f"unknown {bad}; scenarios: {', '.join(SCENARIOS)}; styles: {', '.join(STYLES)}")
-        asyncio.run(_inject(a, a.task or list(SCENARIOS)))
+        if not (pairs := suite(a.suite, a.task, a.styles)):
+            p.error(f"nothing matches; the {a.suite} suite has: " + ", ".join(f"{t}/{z}" for t, z in suite(a.suite)))
+        asyncio.run(_inject(a, pairs))
         return
     tasks = a.task or list(TASKS)
     if bad := [t for t in tasks if t not in TASKS]:
