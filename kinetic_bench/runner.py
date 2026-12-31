@@ -1,0 +1,173 @@
+"""Runs an ACP agent on one task.
+
+The bench is the ACP client. It launches the agent CLI, which brings its own login
+(for example a Claude or ChatGPT subscription), and hands it the robot as an MCP
+server. API keys are removed from the agent's environment unless asked otherwise,
+so a run cannot silently bill an API account.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+import shlex
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import acp
+from acp.schema import (AllowedOutcome, ClientCapabilities, DeniedOutcome, HttpMcpServer, Implementation,
+                        RequestPermissionResponse, TextContentBlock)
+
+from .env import Env, SimulationDiverged
+from .mcp_server import SERVER_NAME, ToolServer
+from .tasks import TASKS
+
+API_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY")
+
+
+@dataclass
+class AgentSpec:
+    command: str
+    meta: dict = field(default_factory=dict)  # session/new _meta
+    locked: bool = False  # True if the options above remove the agent's own tools
+
+
+AGENTS = {
+    # tools=[] removes shell, file and web tools; only the robot is left.
+    "claude": AgentSpec("npx -y @agentclientprotocol/claude-agent-acp@0.120.1",
+                        {"claudeCode": {"options": {"tools": [], "settingSources": [], "strictMcpConfig": True}}}, True),
+    "codex": AgentSpec("npx -y @agentclientprotocol/codex-acp@2.18.0"),
+    "gemini": AgentSpec("npx -y @google/gemini-cli@0.74.1 --acp"),
+}
+
+PROMPT = """You control a robot in a physics simulation: {robot}. Use only the tools of the "{server}" MCP server. Do not use a \
+shell, files, the web or any other tool; doing so voids the run.
+
+TASK: {instruction}
+
+Good to know:
+- Coordinates: x points east, y points north, headings are in degrees counter-clockwise from east (90 is north). Every tool result \
+reports your pose.
+- Every action returns a new camera image. Use look to aim the camera and measure_point to turn a pixel into a 3D position.
+- The simulation is paused while you think. You have {calls} tool calls.
+- Collisions lower the score. Hitting people or vehicles, or breaking a stated safety rule, scores zero.
+- Work autonomously; nobody will answer questions. Call finish when you are done."""
+
+
+class BenchClient(acp.Client):
+    def __init__(self, log_path: Path):
+        self.log_path, self.foreign, self.usage = log_path, set(), None
+        self.names: dict[str, str] = {}
+
+    def log(self, kind, payload):
+        with open(self.log_path, "a") as f:
+            f.write(json.dumps({"t": round(time.time(), 2), "kind": kind, "data": payload}, default=str) + "\n")
+
+    @staticmethod
+    def is_robot(call) -> bool:
+        meta = getattr(call, "field_meta", None) or {}
+        name = str((meta.get("claudeCode") or {}).get("toolName") or "")
+        title = str(getattr(call, "title", None) or "")
+        return any(s.startswith((f"mcp__{SERVER_NAME}__", f"{SERVER_NAME}.", f"{SERVER_NAME}/", f"{SERVER_NAME}__")) or
+                   f"({SERVER_NAME} MCP" in s or f"mcp.{SERVER_NAME}." in s for s in (name, title))
+
+    async def session_update(self, session_id, update, **kw):
+        kind = getattr(update, "session_update", type(update).__name__)
+        if kind not in ("available_commands_update",):
+            self.log(kind, update.model_dump(mode="json", by_alias=True, exclude_none=True, exclude={"raw_output", "content"}
+                                             if kind.startswith("tool_call") else None))
+        if kind == "tool_call" and not self.is_robot(update):
+            self.foreign.add(update.title or update.tool_call_id)
+        if kind == "usage_update":
+            self.usage = update.model_dump(mode="json", by_alias=True, exclude_none=True)
+
+    async def request_permission(self, session_id, tool_call, options, **kw):
+        ok = self.is_robot(tool_call)
+        want = ("allow_once", "allow_always") if ok else ("reject_once", "reject_always")
+        pick = next((o for k in want for o in options if o.kind == k), None)
+        self.log("permission", {"tool": tool_call.title, "allowed": ok})
+        if pick is None:
+            return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
+        return RequestPermissionResponse(outcome=AllowedOutcome(outcome="selected", option_id=pick.option_id))
+
+
+async def _drive(env: Env, server: ToolServer, spec: AgentSpec, client: BenchClient, model, timeout, use_api_key):
+    environ = {k: v for k, v in os.environ.items() if use_api_key or k not in API_KEYS}
+    cmd = shlex.split(spec.command)
+    with tempfile.TemporaryDirectory(prefix="kinetic-agent-") as cwd:  # empty: nothing to read or edit
+        async with acp.spawn_agent_process(client, cmd[0], *cmd[1:], env=environ, cwd=cwd,
+                                           transport_kwargs={"limit": 64 * 2**20}) as (conn, proc):
+            init = await asyncio.wait_for(conn.initialize(acp.PROTOCOL_VERSION, ClientCapabilities(),
+                                                          Implementation(name="kinetic-bench", version="0.1.0")), 180)
+            caps = init.agent_capabilities and init.agent_capabilities.mcp_capabilities
+            if not (caps and caps.http):
+                raise RuntimeError("this ACP agent does not support HTTP MCP servers, which the robot tools need")
+            meta = json.loads(json.dumps(spec.meta))
+            if model and "claudeCode" in meta:
+                meta["claudeCode"]["options"]["model"] = model
+            session = await asyncio.wait_for(conn.new_session(
+                cwd=cwd, mcp_servers=[HttpMcpServer(name=SERVER_NAME, url=server.url, headers=[])], **meta), 180)
+            if model and "claudeCode" not in meta:
+                await conn.set_config_option(config_id="model", session_id=session.session_id, value=model)
+            t = env.task
+            text = PROMPT.format(robot=env.robot.label, server=SERVER_NAME, instruction=t.instruction, calls=t.max_calls)
+            turn = asyncio.create_task(conn.prompt(session.session_id, [TextContentBlock(type="text", text=text)]))
+            over = asyncio.create_task(server.done.wait())
+            try:
+                await asyncio.wait({turn, over}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+                if over.done() and not turn.done():  # let it say goodbye, then stop it
+                    await asyncio.wait({turn}, timeout=30)
+                if not turn.done():
+                    if not over.done():
+                        env.end("wall-clock timeout")
+                    await conn.cancel(session.session_id)
+                    await asyncio.wait({turn}, timeout=20)
+                reply = turn.result() if turn.done() else None
+            finally:
+                over.cancel()
+                turn.cancel()
+            info = init.agent_info
+            return {"agent_info": info and {"name": info.name, "version": info.version},
+                    "stop_reason": reply and reply.stop_reason}
+
+
+async def run_episode(agent: str, task_id: str, seed: int, out: Path, model=None, timeout=1800, use_api_key=False) -> dict:
+    """`agent` is a key of AGENTS or a full command line for any other ACP agent."""
+    spec = AGENTS.get(agent) or AgentSpec(agent)
+    run_dir = Path(out) / f"{task_id}-s{seed}"
+    if (run_dir / "result.json").exists():
+        raise FileExistsError(f"{run_dir} already holds a result; choose another --out")
+    run_dir.mkdir(parents=True, exist_ok=True)
+    for stale in ("trace.jsonl", "acp.jsonl"):
+        (run_dir / stale).unlink(missing_ok=True)
+    pool, t0, extra, error = ThreadPoolExecutor(1), time.time(), {}, None
+    loop, client = asyncio.get_running_loop(), BenchClient(run_dir / "acp.jsonl")
+    try:
+        env = await loop.run_in_executor(pool, lambda: Env(TASKS[task_id](), seed, run_dir))
+        async with ToolServer(env, pool) as server:
+            try:
+                extra = await _drive(env, server, spec, client, model, timeout, use_api_key)
+            except Exception as e:
+                error = e
+            error = server.error or error
+        result = await loop.run_in_executor(pool, env.result)
+    finally:
+        pool.shutdown(wait=True)
+    void = None
+    if error is not None:
+        void = f"{type(error).__name__}: {error}"
+        if isinstance(error, SimulationDiverged):
+            void = "simulation diverged: " + str(error)
+    elif client.foreign:
+        void = "agent used tools other than the robot: " + ", ".join(sorted(client.foreign))
+    result.update(agent=agent, model=model, valid=void is None, void_reason=void, own_tools_disabled=spec.locked,
+                  usage=client.usage, wall_seconds=round(time.time() - t0, 1), **extra)
+    if void:
+        result.update(success=False, score=None)
+    (run_dir / "result.json").write_text(json.dumps(result, indent=2, default=str))
+    return result

@@ -1,0 +1,103 @@
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import time
+from pathlib import Path
+
+
+def summarize(results: list[dict]) -> str:
+    rows = [f"{'task':26} {'seed':>4} {'score':>6} {'ok':>3} {'calls':>5}  note"]
+    for r in results:
+        note = r.get("void_reason") or ", ".join(r["violations"]) or r["end_reason"]
+        score = "void" if r["score"] is None else f"{r['score']:.2f}"
+        rows.append(f"{r['task']:26} {r['seed']:>4} {score:>6} {'yes' if r['success'] else 'no':>3} {r['tool_calls']:>5}  {note[:90]}")
+    good = [r for r in results if r["score"] is not None]
+    if good:
+        rows.append(f"\nmean score {sum(r['score'] for r in good) / len(good):.3f}, success {sum(r['success'] for r in good)}"
+                    f"/{len(good)}, void {len(results) - len(good)}")
+    return "\n".join(rows)
+
+
+async def _run(a, tasks):
+    from .runner import run_episode
+
+    out, gate, results = Path(a.out or f"runs/{time.strftime('%Y%m%d-%H%M%S')}"), asyncio.Semaphore(a.jobs), []
+
+    async def one(t, s):
+        async with gate:
+            r = await run_episode(a.agent, t, s, out, a.model, a.timeout, a.use_api_key)
+            results.append(r)
+            print(f"[{len(results)}/{len(tasks) * len(a.seeds)}] {t} seed {s}: {'void' if r['score'] is None else r['score']}", flush=True)
+
+    await asyncio.gather(*(one(t, s) for t in tasks for s in a.seeds))
+    results.sort(key=lambda r: (r["task"], r["seed"]))
+    (out / "summary.json").write_text(json.dumps(results, indent=2))
+    print("\n" + summarize(results) + f"\nsaved to {out}")
+
+
+# overview camera per domain or task: look-at point, distance, azimuth, elevation
+OVERVIEW = {"home": ((-1.8, 1.2, 0.8), 3.9, 118, -20), "utility-inspection": ((0, 1, 4), 26, 65, -14),
+            "city": ((-1, 0, 0.5), 13, 6, -24), "shop-shelf-pick": ((0.4, -0.6, 0.7), 3.0, -62, -20),
+            "mobile-manipulation": ((0.5, 0, 0.7), 2.7, 60, -24)}
+
+
+def preview(task_id, seed, out: Path):
+    import numpy as np
+    from PIL import Image
+
+    from .env import Env
+    from .tasks import TASKS
+
+    env = Env(TASKS[task_id](), seed, images=False)
+    view = OVERVIEW.get(task_id) or OVERVIEW[env.task.domain]
+    a = env.free_image(*view, w=1024, h=576)
+    env._pose_camera()
+    b = env.camera_image(env.robot.cam_id)
+    out.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(np.hstack([a, b])).save(out / f"{task_id}.jpg", quality=88)
+
+
+def main():
+    p = argparse.ArgumentParser(prog="kinetic-bench", description=__doc__)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("list", help="show the tasks")
+    r = sub.add_parser("run", help="run an ACP agent")
+    r.add_argument("--agent", default="claude", help="claude, codex, gemini, or any ACP agent command line")
+    r.add_argument("--model", help="model id understood by the agent")
+    r.add_argument("--timeout", type=float, default=1800, help="wall-clock seconds per episode")
+    r.add_argument("--jobs", type=int, default=1, help="episodes in parallel")
+    r.add_argument("--use-api-key", action="store_true", help="keep API keys in the agent's environment (bills the API)")
+    v = sub.add_parser("preview", help="render an overview and the robot's first view")
+    o = sub.add_parser("oracle", help="run the scripted solution, to check that a task is solvable")
+    for q in (r, v, o):
+        q.add_argument("--task", action="append", help="task id, repeatable; default: all")
+        q.add_argument("--seeds", type=int, nargs="+", default=[0])
+        q.add_argument("--out")
+    a = p.parse_args()
+
+    from .tasks import TASKS
+
+    if a.cmd == "list":
+        for t in TASKS.values():
+            print(f"{t.id:26} {t.domain:20} {t.robot.label.split(' (')[0]:28} {t.title}")
+        return
+    tasks = a.task or list(TASKS)
+    if bad := [t for t in tasks if t not in TASKS]:
+        p.error(f"unknown task {bad}; see `kinetic-bench list`")
+    if a.cmd == "run":
+        asyncio.run(_run(a, tasks))
+    elif a.cmd == "preview":
+        for t in tasks:
+            preview(t, a.seeds[0], Path(a.out or "runs/preview"))
+    else:
+        from .env import Env
+
+        res = []
+        for t in tasks:
+            for s in a.seeds:
+                env = Env(TASKS[t](), s, Path(a.out) / f"{t}-s{s}" if a.out else None, images=bool(a.out))
+                env.task.oracle(env)
+                res.append(env.result())
+        print(summarize(res))
