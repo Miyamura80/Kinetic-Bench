@@ -15,7 +15,7 @@ SKIN = [(0.45, 0.3, 0.22), (0.78, 0.58, 0.46), (0.62, 0.43, 0.32)]
 
 def street(house_numbers=None) -> World:
     w = World("asphalt", (HALF, 12), outdoor=True)
-    w.sun((-0.35, 0.5, -1.0))
+    w.sun((0.6, 0.15, -1.0))  # along the street, so that both pavements are lit
     for s in (-1, 1):
         w.box((0, s * (CURB + 1.75), 0.004), (2 * HALF, 3.5, 0.012), "paving", collide=False)
         w.box((0, s * (CURB + 0.06), 0.009), (2 * HALF, 0.14, 0.018), "concrete", collide=False)

@@ -29,6 +29,18 @@ Log in to the agent's own CLI first (`claude`, `codex` or `gemini`). `npx` fetch
 - `--seeds 0 1 2` repeats each task with different layouts; `--jobs 4` runs episodes in parallel.
 - API keys are removed from the agent's environment so that a run cannot bill an API account by accident. `--use-api-key` keeps them.
 
+To watch what happened, film a recorded run or the scripted solution of a task (needs `ffmpeg`):
+
+```bash
+uv run kinetic-bench video --run runs/<run>/utility-gauge-s0
+```
+
+```bash
+uv run kinetic-bench video --task city-crosswalk-delivery --speed 3
+```
+
+A recorded run is replayed from its trace, and the replay must reach the recorded score and answer.
+
 Headless Linux renders on the CPU at roughly 0.2 s per frame. It needs a Vulkan driver, plus EGL for the fallback renderer:
 
 ```bash

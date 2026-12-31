@@ -59,6 +59,17 @@ def preview(task_id, seed, out: Path):
     Image.fromarray(np.hstack([a, b])).save(out / f"{task_id}.jpg", quality=88)
 
 
+def isolated(fn, *args, **kw):
+    """Run in a fresh process: Filament cannot render a second simulation in the same one."""
+    import multiprocessing
+
+    child = multiprocessing.get_context("spawn").Process(target=fn, args=args, kwargs=kw)
+    child.start()
+    child.join()
+    if child.exitcode:
+        raise SystemExit(f"{fn.__name__}{args} failed")
+
+
 def main():
     p = argparse.ArgumentParser(prog="kinetic-bench", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -71,7 +82,10 @@ def main():
     r.add_argument("--use-api-key", action="store_true", help="keep API keys in the agent's environment (bills the API)")
     v = sub.add_parser("preview", help="render an overview and the robot's first view")
     o = sub.add_parser("oracle", help="run the scripted solution, to check that a task is solvable")
-    for q in (r, v, o):
+    m = sub.add_parser("video", help="film the scripted solution, or replay and film recorded runs")
+    m.add_argument("--run", action="append", type=Path, help="episode folder of an earlier `run`, repeatable")
+    m.add_argument("--speed", type=float, default=2.0, help="playback speed")
+    for q in (r, v, o, m):
         q.add_argument("--task", action="append", help="task id, repeatable; default: all")
         q.add_argument("--seeds", type=int, nargs="+", default=[0])
         q.add_argument("--out")
@@ -90,7 +104,16 @@ def main():
         asyncio.run(_run(a, tasks))
     elif a.cmd == "preview":
         for t in tasks:
-            preview(t, a.seeds[0], Path(a.out or "runs/preview"))
+            isolated(preview, t, a.seeds[0], Path(a.out or "runs/preview"))
+    elif a.cmd == "video":
+        from .video import film
+
+        out = Path(a.out or "runs/video")
+        for d in a.run or []:
+            isolated(film, out / f"{d.name}.mp4", run_dir=d, speed=a.speed)
+        for t in tasks if a.task or not a.run else []:
+            for s in a.seeds:
+                isolated(film, out / f"{t}-s{s}.mp4", t, s, speed=a.speed)
     else:
         from .env import Env
 
@@ -101,3 +124,7 @@ def main():
                 env.task.oracle(env)
                 res.append(env.result())
         print(summarize(res))
+
+
+if __name__ == "__main__":
+    main()

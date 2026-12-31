@@ -4,8 +4,12 @@ import asyncio
 import json
 import os
 import shlex
+import shutil
+import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 from kinetic_bench.runner import run_episode
 from kinetic_bench.tasks import TASKS
@@ -65,3 +69,13 @@ def test_dead_episode_process_voids_only_that_episode(tmp_path):
     killer = shlex.join([sys.executable, "-c", "import os; os.kill(os.getppid(), 9)"])
     r = asyncio.run(run_episode(killer, "home-hazard-patrol", 0, tmp_path, timeout=30))
     assert r["score"] is None and not r["valid"] and "exit code -9" in r["void_reason"]
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_preview_and_replay_video(tmp_path):
+    run(tmp_path, [["look", {}], ["finish", {"answer": "x"}]])
+    bench = [sys.executable, "-m", "kinetic_bench.cli"]
+    subprocess.run([*bench, "video", "--run", str(tmp_path / "home-hazard-patrol-s0"), "--out", str(tmp_path / "v")], check=True)
+    assert (tmp_path / "v/home-hazard-patrol-s0.mp4").stat().st_size > 10000
+    subprocess.run([*bench, "preview", "--task", "home-hazard-patrol", "--task", "utility-gauge", "--out", str(tmp_path / "p")], check=True)
+    assert len(list((tmp_path / "p").glob("*.jpg"))) == 2
