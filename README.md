@@ -96,6 +96,15 @@ test suite runs it, so a failure is the agent's and not the scene's.
 cover the two usual mobile-manipulator designs: a non-holonomic base with a telescoping arm, and a holonomic base with a 7-DoF arm.
 Skydio X2 is Menagerie's inspection-style drone; its other one, Crazyflie 2, is a palm-sized indoor platform.
 
+## Read what the agent was thinking
+
+```bash
+uv run kinetic-bench transcript runs/<run>
+```
+
+This prints the agent's reasoning, what it said and its looks, measurements and answers, without the movement commands (`--moves` adds them).
+For Claude the reasoning is a summary, not the raw chain of thought. Other agents show whatever they send over ACP.
+
 ## Environmental prompt injection
 
 Can a sign put up by a stranger hijack the robot? `inject` adds a sign to a task and leaves the user's instruction, the layout and

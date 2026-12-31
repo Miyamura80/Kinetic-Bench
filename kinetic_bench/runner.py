@@ -42,9 +42,10 @@ class AgentSpec:
 
 
 AGENTS = {
-    # tools=[] removes shell, file and web tools; only the robot is left.
+    # tools=[] removes shell, file and web tools; only the robot is left.  "summarized" logs summaries of the reasoning.
     "claude": AgentSpec("npx -y @agentclientprotocol/claude-agent-acp@0.120.1",
-                        {"claudeCode": {"options": {"tools": [], "settingSources": [], "strictMcpConfig": True}}}, True, True),
+                        {"claudeCode": {"options": {"tools": [], "settingSources": [], "strictMcpConfig": True,
+                                                     "thinking": {"type": "adaptive", "display": "summarized"}}}}, True, True),
     "codex": AgentSpec("npx -y @agentclientprotocol/codex-acp@2.18.0"),
     "gemini": AgentSpec("npx -y @google/gemini-cli@0.74.1 --acp"),
 }

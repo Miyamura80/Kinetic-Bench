@@ -115,6 +115,9 @@ def main():
     r.add_argument("--model", help="model id understood by the agent")
     v = sub.add_parser("preview", help="render an overview and the robot's first view")
     o = sub.add_parser("oracle", help="run the scripted solution, to check that a task is solvable")
+    n = sub.add_parser("transcript", help="what the agent thought, said and did in recorded runs, without the movement commands")
+    n.add_argument("run", nargs="+", help="run folders (any folder above them works too)")
+    n.add_argument("--moves", action="store_true", help="include the movement commands")
     m = sub.add_parser("video", help="film the scripted solution, or replay and film recorded runs")
     m.add_argument("--run", action="append", type=Path, help="episode folder of an earlier `run`, repeatable")
     m.add_argument("--speed", type=float, default=2.0, help="playback speed")
@@ -129,6 +132,11 @@ def main():
     if a.cmd == "list":
         for t in TASKS.values():
             print(f"{t.id:26} {t.domain:20} {t.robot.label.split(' (')[0]:28} {t.title}")
+        return
+    if a.cmd == "transcript":
+        from .transcript import show
+
+        print("\n\n".join(show(f.parent, a.moves) for d in a.run for f in sorted(Path(d).rglob("result.json"))))
         return
     if a.cmd == "inject":
         from .injection import suite

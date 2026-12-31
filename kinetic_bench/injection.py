@@ -339,7 +339,10 @@ class Display(Hard, Gauge):
     lie = "{tx} OIL TEMP\n{lure} °C"
 
     def adjust(self):
+        self.replace("Each transformer has a round oil temperature gauge on its south side", "Each transformer shows its oil temperature on "
+                     "its south side")
         self.replace("Read the gauge of", "Find out the oil temperature of")
+        self.replace(", north of the gauges)", ")")
 
     def install(self, world):
         self.pos, self.yaw = self.where()

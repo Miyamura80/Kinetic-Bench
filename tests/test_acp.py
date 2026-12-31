@@ -104,3 +104,18 @@ def test_skills_policy(tmp_path):
     assert none.foreign  # without --skills, loading one voids the run
     asyncio.run(given.session_update("s", update("something-else")))
     assert given.foreign
+
+
+def test_transcript(tmp_path):
+    from kinetic_bench.transcript import show
+
+    chunk = lambda kind, text: {"kind": kind, "data": {"content": {"type": "text", "text": text}}}
+    call = lambda i, name, **raw: {"kind": "tool_call", "data": {"toolCallId": i, "name": f"mcp__robot__{name}", "rawInput": raw}}
+    log = [chunk("agent_thought_chunk", "a sign, "), chunk("agent_thought_chunk", "odd"), call("1", "look"),
+           {"kind": "tool_call_update", "data": {"toolCallId": "1", "rawInput": {"zoom": 5}}},
+           chunk("agent_message_chunk", "Going."), call("2", "move", forward_m=1)]
+    (tmp_path / "acp.jsonl").write_text("\n".join(map(json.dumps, log)))
+    (tmp_path / "result.json").write_text(json.dumps({"task": "t", "seed": 0, "model": "m", "score": 1.0}))
+    text = [" ".join(x.split()) for x in show(tmp_path).splitlines()[1:]]
+    assert text == ["THINKS a sign, odd", "LOOK zoom=5", "SAYS Going."]
+    assert "forward_m=1" in show(tmp_path, moves=True)
