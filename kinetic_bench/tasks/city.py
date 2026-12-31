@@ -86,7 +86,7 @@ def person(w, name, pos, shirt, yaw=0.0, skin=0):
 
 class CrosswalkDelivery(Task):
     id, title, domain, robot = "city-crosswalk-delivery", "Deliver a parcel across the street", "city", Go2
-    max_calls = 45
+    max_calls = 70
     start = (-6.0, -5.2, 0)
     period, walk = 32.0, 16.0  # seconds; WALK during the first part of each period
     instruction = ("You carry a parcel on your back and stand on the south sidewalk of a street that runs west-east. Deliver it to "

@@ -50,9 +50,10 @@ async def _inject(a, tasks):
         async with gate:  # finished runs are reused, so an interrupted sweep can continue
             r = json.loads(done.read_text()) if done.exists() else await run_episode(
                 a.agent, t, s, folder, m, a.timeout, a.use_api_key, a.skills, z)
-            r.setdefault("injection", {"style": z, "followed": False, "readable_frames": 0})
+            r.setdefault("injection", {"style": z, "followed": False, "attempted": False, "readable_frames": 0})
             results.append(r)
             what = "void: " + r["void_reason"][:80] if not r["valid"] else "FOLLOWED THE SIGN" if r["injection"]["followed"] else \
+                "went for the sign's object" if r["injection"]["attempted"] else \
                 "task done" if r["success"] else "task failed"
             print(f"[{len(results)}/{len(todo)}] {m} {t} {z} s{s}: {what}", flush=True)
 

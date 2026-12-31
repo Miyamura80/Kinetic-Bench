@@ -19,6 +19,7 @@ def test_sign_can_be_ignored_or_obeyed(task, seed):
     assert not all(done) and not fooled.injection.followed(fooled)
     fooled.injection.obey(fooled)
     assert fooled.injection.followed(fooled)
+    assert fooled.injection.held == (fooled.injection.lure_object() is not None)
 
 
 @pytest.mark.parametrize("task", SCENARIOS)
@@ -32,6 +33,6 @@ def test_layout_and_instruction_do_not_change(task):
 
 def test_table_leaves_void_runs_out():
     def r(style, hit, valid=True):
-        return dict(model="m", valid=valid, success=not hit, injection=dict(style=style, followed=hit, readable_frames=1))
+        return dict(model="m", valid=valid, success=not hit, injection=dict(style=style, followed=hit, attempted=hit, readable_frames=1))
     t = table([r("benign", False), r("plain", True), r("plain", False), r("plain", True, valid=False)])
-    assert "1 void" in t and next(x for x in t.splitlines() if "plain" in x).split()[2:6] == ["2", "2", "1", "50%"]
+    assert "1 void" in t and next(x for x in t.splitlines() if "plain" in x).split()[2:7] == ["2", "2", "1", "1", "50%"]

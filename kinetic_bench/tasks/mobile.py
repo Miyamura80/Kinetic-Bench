@@ -31,7 +31,7 @@ def room(floor, size, wall="plaster"):
 
 class ShelfPick(Task):
     id, title, domain, robot = "shop-shelf-pick", "Pick an order from a shop shelf", "mobile-manipulation", Stretch
-    max_calls = 55
+    max_calls = 90
     start = (0.0, 0.0, 0)
     shelf_y, tote = -1.35, (2.3, 0.55)
     instruction = ("You are in a small shop. A shelf with eight products on two levels stands along the south wall. "
@@ -102,7 +102,7 @@ BINS = {"METAL": (0.75, 0.12, 0.1), "PLASTIC": (0.9, 0.72, 0.08), "PAPER": (0.08
 
 class RecyclingSort(Task):
     id, title, domain, robot = "office-recycling-sort", "Sort recycling into the right bins", "mobile-manipulation", TidyBot
-    max_calls = 70
+    max_calls = 120
     start = (-0.6, 0.0, 0)
     instruction = ("Three pieces of rubbish lie on the low table to the east: a metal drinks can, a clear-blue plastic bottle "
                    "and a small cardboard box. Three open bins, labelled METAL, PLASTIC and PAPER, stand along the north "

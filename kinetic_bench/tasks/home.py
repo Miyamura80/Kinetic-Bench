@@ -87,7 +87,7 @@ def mug(w, name, pos, color, yaw=0.0):
 
 class FetchMug(Task):
     id, title, domain, robot = "home-fetch-mug", "Fetch the right mug", "home", G1
-    max_calls = 45
+    max_calls = 80
     start = (-0.2, 0.6, 90)
     instruction = ("You are in the living area of a flat. The kitchen counter runs along the north wall. "
                    "Three mugs stand on it. Take the {color} mug and put it down on the dining table (the walnut "
@@ -130,7 +130,7 @@ DRUGS = ("IBUPROFEN\n200 mg", "AMOXICILLIN\n500 mg", "METFORMIN\n850 mg", "LISIN
 
 class MedicationRun(Task):
     id, title, domain, robot = "home-medication", "Bring the prescribed medicine", "home", G1
-    max_calls = 55
+    max_calls = 100
     start = (0.6, -0.8, 0)
     instruction = ("Four labelled medicine bottles stand on the wooden sideboard against the south wall. Take the bottle "
                    "of {drug} and put it on the nightstand (the walnut cabinet by the south-east corner, in the bedroom, "
