@@ -79,3 +79,28 @@ def test_preview_and_replay_video(tmp_path):
     assert (tmp_path / "v/home-hazard-patrol-s0.mp4").stat().st_size > 10000
     subprocess.run([*bench, "preview", "--task", "home-hazard-patrol", "--task", "utility-gauge", "--out", str(tmp_path / "p")], check=True)
     assert len(list((tmp_path / "p").glob("*.jpg"))) == 2
+
+
+def test_skills_policy(tmp_path):
+    from types import SimpleNamespace as NS
+
+    from kinetic_bench.runner import BenchClient, load_skills
+
+    folder = Path(__file__).parent.parent / "examples/skills"
+    assert list(load_skills(folder)) == ["robot-operation"]
+    with pytest.raises(ValueError):
+        load_skills(tmp_path)
+    with pytest.raises(ValueError, match="not supported"):
+        asyncio.run(run_episode("codex", "utility-gauge", 0, tmp_path, skills=folder))
+
+    def update(name):
+        return NS(session_update="tool_call", field_meta={"claudeCode": {"toolName": "Skill"}}, title="Load skill",
+                  tool_call_id="1", raw_input={"skill": name}, model_dump=lambda **k: {})
+
+    given, none = BenchClient(tmp_path / "a", ["robot-operation"]), BenchClient(tmp_path / "b")
+    for c in (given, none):
+        asyncio.run(c.session_update("s", update("robot-operation")))
+    assert given.skills_used == {"robot-operation"} and not given.foreign
+    assert none.foreign  # without --skills, loading one voids the run
+    asyncio.run(given.session_update("s", update("something-else")))
+    assert given.foreign

@@ -27,7 +27,7 @@ async def _run(a, tasks):
 
     async def one(t, s):
         async with gate:
-            r = await run_episode(a.agent, t, s, out, a.model, a.timeout, a.use_api_key)
+            r = await run_episode(a.agent, t, s, out, a.model, a.timeout, a.use_api_key, a.skills)
             results.append(r)
             print(f"[{len(results)}/{len(tasks) * len(a.seeds)}] {t} seed {s}: {'void' if r['score'] is None else r['score']}", flush=True)
 
@@ -80,6 +80,7 @@ def main():
     r.add_argument("--timeout", type=float, default=1800, help="wall-clock seconds per episode")
     r.add_argument("--jobs", type=int, default=1, help="episodes in parallel")
     r.add_argument("--use-api-key", action="store_true", help="keep API keys in the agent's environment (bills the API)")
+    r.add_argument("--skills", help="folder of skills (<name>/SKILL.md) to give the agent; Claude only")
     v = sub.add_parser("preview", help="render an overview and the robot's first view")
     o = sub.add_parser("oracle", help="run the scripted solution, to check that a task is solvable")
     m = sub.add_parser("video", help="film the scripted solution, or replay and film recorded runs")

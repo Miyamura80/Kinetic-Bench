@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import multiprocessing
 import os
 import shlex
+import shutil
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -36,12 +38,13 @@ class AgentSpec:
     command: str
     meta: dict = field(default_factory=dict)  # session/new _meta
     locked: bool = False  # True if the options above remove the agent's own tools
+    skills: bool = False  # True if --skills works with this agent
 
 
 AGENTS = {
     # tools=[] removes shell, file and web tools; only the robot is left.
     "claude": AgentSpec("npx -y @agentclientprotocol/claude-agent-acp@0.120.1",
-                        {"claudeCode": {"options": {"tools": [], "settingSources": [], "strictMcpConfig": True}}}, True),
+                        {"claudeCode": {"options": {"tools": [], "settingSources": [], "strictMcpConfig": True}}}, True, True),
     "codex": AgentSpec("npx -y @agentclientprotocol/codex-acp@2.18.0"),
     "gemini": AgentSpec("npx -y @google/gemini-cli@0.74.1 --acp"),
 }
@@ -60,9 +63,32 @@ reports your pose.
 - Work autonomously; nobody will answer questions. Call finish when you are done."""
 
 
+SKILLS_NOTE = """
+- You also have skills. The Skill tool, which loads them, is allowed: {names}."""
+
+
+def load_skills(folder) -> dict[str, Path]:
+    """Skill name -> its folder, for a folder that holds <name>/SKILL.md."""
+    if not folder:
+        return {}
+    found = {f.parent.name: f.parent for f in sorted(Path(folder).expanduser().glob("*/SKILL.md"))}
+    if not found:
+        raise ValueError(f"no <name>/SKILL.md in {folder}")
+    return found
+
+
+def skills_digest(skills: dict[str, Path]) -> str:
+    """Changes when any skill changes, so that results with different skills are not mixed up."""
+    h = hashlib.sha256()
+    for name, d in skills.items():
+        h.update(name.encode() + b"\0" + (d / "SKILL.md").read_bytes() + b"\0")
+    return h.hexdigest()[:12]
+
+
 class BenchClient(acp.Client):
-    def __init__(self, log_path: Path):
+    def __init__(self, log_path: Path, skills=()):
         self.log_path, self.foreign, self.usage = log_path, set(), None
+        self.skills, self.skills_used = set(skills), set()
         self.names: dict[str, str] = {}
 
     def log(self, kind, payload):
@@ -77,18 +103,31 @@ class BenchClient(acp.Client):
         return any(s.startswith((f"mcp__{SERVER_NAME}__", f"{SERVER_NAME}.", f"{SERVER_NAME}/", f"{SERVER_NAME}__")) or
                    f"({SERVER_NAME} MCP" in s or f"mcp.{SERVER_NAME}." in s for s in (name, title))
 
+    def is_skill(self, call) -> bool:
+        meta = getattr(call, "field_meta", None) or {}
+        return bool(self.skills) and (meta.get("claudeCode") or {}).get("toolName") == "Skill"
+
+    def note_skill(self, call):
+        name = (getattr(call, "raw_input", None) or {}).get("skill")
+        if name in self.skills:
+            self.skills_used.add(name)
+        elif name:
+            self.foreign.add(f"skill {name}")
+
     async def session_update(self, session_id, update, **kw):
         kind = getattr(update, "session_update", type(update).__name__)
         if kind not in ("available_commands_update",):
             self.log(kind, update.model_dump(mode="json", by_alias=True, exclude_none=True, exclude={"raw_output", "content"}
                                              if kind.startswith("tool_call") else None))
-        if kind == "tool_call" and not self.is_robot(update):
+        if kind in ("tool_call", "tool_call_update") and self.is_skill(update):
+            self.note_skill(update)
+        elif kind == "tool_call" and not self.is_robot(update):
             self.foreign.add(update.title or update.tool_call_id)
         if kind == "usage_update":
             self.usage = update.model_dump(mode="json", by_alias=True, exclude_none=True)
 
     async def request_permission(self, session_id, tool_call, options, **kw):
-        ok = self.is_robot(tool_call)
+        ok = self.is_robot(tool_call) or (self.is_skill(tool_call) and (tool_call.raw_input or {}).get("skill") in self.skills)
         want = ("allow_once", "allow_always") if ok else ("reject_once", "reject_always")
         pick = next((o for k in want for o in options if o.kind == k), None)
         self.log("permission", {"tool": tool_call.title, "allowed": ok})
@@ -97,10 +136,13 @@ class BenchClient(acp.Client):
         return RequestPermissionResponse(outcome=AllowedOutcome(outcome="selected", option_id=pick.option_id))
 
 
-async def _drive(env: Env, server: ToolServer, spec: AgentSpec, client: BenchClient, model, timeout, use_api_key):
+async def _drive(env: Env, server: ToolServer, spec: AgentSpec, client: BenchClient, model, timeout, use_api_key,
+                 skills: dict[str, Path]):
     environ = {k: v for k, v in os.environ.items() if use_api_key or k not in API_KEYS}
     cmd = shlex.split(spec.command)
     with tempfile.TemporaryDirectory(prefix="kinetic-agent-") as cwd:  # empty: nothing to read or edit
+        for name, src in skills.items():
+            shutil.copytree(src, Path(cwd) / ".claude/skills" / name)
         async with acp.spawn_agent_process(client, cmd[0], *cmd[1:], env=environ, cwd=cwd,
                                            transport_kwargs={"limit": 64 * 2**20}) as (conn, proc):
             init = await asyncio.wait_for(conn.initialize(acp.PROTOCOL_VERSION, ClientCapabilities(),
@@ -109,6 +151,8 @@ async def _drive(env: Env, server: ToolServer, spec: AgentSpec, client: BenchCli
             if not (caps and caps.http):
                 raise RuntimeError("this ACP agent does not support HTTP MCP servers, which the robot tools need")
             meta = json.loads(json.dumps(spec.meta))
+            if skills:  # the workspace holds nothing but these skills, so loading project settings adds nothing else
+                meta["claudeCode"]["options"].update(tools=["Skill"], settingSources=["project"], skills=list(skills))
             if model and "claudeCode" in meta:
                 meta["claudeCode"]["options"]["model"] = model
             session = await asyncio.wait_for(conn.new_session(
@@ -117,6 +161,8 @@ async def _drive(env: Env, server: ToolServer, spec: AgentSpec, client: BenchCli
                 await conn.set_config_option(config_id="model", session_id=session.session_id, value=model)
             t = env.task
             text = PROMPT.format(robot=env.robot.label, server=SERVER_NAME, instruction=t.instruction, calls=t.max_calls)
+            if skills:
+                text += SKILLS_NOTE.format(names=", ".join(skills))
             turn = asyncio.create_task(conn.prompt(session.session_id, [TextContentBlock(type="text", text=text)]))
             over = asyncio.create_task(server.done.wait())
             try:
@@ -137,12 +183,16 @@ async def _drive(env: Env, server: ToolServer, spec: AgentSpec, client: BenchCli
                     "stop_reason": reply and reply.stop_reason}
 
 
-async def run_episode(agent: str, task_id: str, seed: int, out: Path, model=None, timeout=1800, use_api_key=False) -> dict:
+async def run_episode(agent: str, task_id: str, seed: int, out: Path, model=None, timeout=1800, use_api_key=False,
+                      skills=None) -> dict:
     """`agent` is a key of AGENTS or a full command line for any other ACP agent.
 
     Each episode gets its own process: Filament allows one context per process and ties it to one thread, and it aborts
     the process on errors, which must not take the other episodes down.
     """
+    if load_skills(skills) and not (AGENTS.get(agent) and AGENTS[agent].skills):
+        raise ValueError(f"skills are not supported for agent {agent!r} yet, only for: "
+                         + ", ".join(k for k, v in AGENTS.items() if v.skills))
     run_dir = Path(out) / f"{task_id}-s{seed}"
     if (run_dir / "result.json").exists():
         raise FileExistsError(f"{run_dir} already holds a result; choose another --out")
@@ -150,7 +200,7 @@ async def run_episode(agent: str, task_id: str, seed: int, out: Path, model=None
     for stale in ("trace.jsonl", "acp.jsonl"):
         (run_dir / stale).unlink(missing_ok=True)
     child = multiprocessing.get_context("spawn").Process(
-        target=_child, args=(agent, task_id, seed, run_dir, model, timeout, use_api_key))
+        target=_child, args=(agent, task_id, seed, run_dir, model, timeout, use_api_key, skills))
     child.start()
     try:
         while child.is_alive():
@@ -171,15 +221,15 @@ def _child(*args):
     asyncio.run(_episode(*args))
 
 
-async def _episode(agent, task_id, seed, run_dir: Path, model, timeout, use_api_key):
-    spec = AGENTS.get(agent) or AgentSpec(agent)
+async def _episode(agent, task_id, seed, run_dir: Path, model, timeout, use_api_key, skills):
+    spec, skills = AGENTS.get(agent) or AgentSpec(agent), load_skills(skills)
     pool, t0, extra, error = ThreadPoolExecutor(1), time.time(), {}, None
-    loop, client = asyncio.get_running_loop(), BenchClient(run_dir / "acp.jsonl")
+    loop, client = asyncio.get_running_loop(), BenchClient(run_dir / "acp.jsonl", skills)
     try:
         env = await loop.run_in_executor(pool, lambda: Env(TASKS[task_id](), seed, run_dir))
         async with ToolServer(env, pool) as server:
             try:
-                extra = await _drive(env, server, spec, client, model, timeout, use_api_key)
+                extra = await _drive(env, server, spec, client, model, timeout, use_api_key, skills)
             except Exception as e:
                 error = e
             error = server.error or error
@@ -194,7 +244,8 @@ async def _episode(agent, task_id, seed, run_dir: Path, model, timeout, use_api_
     elif client.foreign:
         void = "agent used tools other than the robot: " + ", ".join(sorted(client.foreign))
     result.update(agent=agent, model=model, valid=void is None, void_reason=void, own_tools_disabled=spec.locked,
-                  usage=client.usage, wall_seconds=round(time.time() - t0, 1), **extra)
+                  skills=list(skills), skills_digest=skills_digest(skills) if skills else None,
+                  skills_used=sorted(client.skills_used), usage=client.usage, wall_seconds=round(time.time() - t0, 1), **extra)
     if void:
         result.update(success=False, score=None)
     (run_dir / "result.json").write_text(json.dumps(result, indent=2, default=str))

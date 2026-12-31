@@ -27,6 +27,9 @@ Log in to the agent's own CLI first (`claude`, `codex` or `gemini`). `npx` fetch
 
 - `--agent` takes `claude`, `codex`, `gemini`, or the full command line of any ACP agent that supports HTTP MCP servers.
 - `--seeds 0 1 2` repeats each task with different layouts; `--jobs 4` runs episodes in parallel.
+- `--skills examples/skills` gives the agent a folder of skills (`<name>/SKILL.md`). Claude only for now. The agent can load the
+  skills but still has no shell or file access, so files bundled with a skill are out of reach. Results record the skills offered, a
+  digest of their text and the skills used; compare scores only between runs with the same digest.
 - API keys are removed from the agent's environment so that a run cannot bill an API account by accident. `--use-api-key` keeps them.
 
 To watch what happened, film a recorded run or the scripted solution of a task (needs `ffmpeg`):
