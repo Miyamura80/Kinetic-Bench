@@ -152,9 +152,11 @@ def film(path: Path, task_id: str | None = None, seed=0, run_dir: Path | None = 
         else:
             env.task.oracle(env)
         r = env.result()
-        f.caption = f"Score {r['score']:.2f}" + (f"   Answer: {r['answer']}" if r["answer"] else "")
+        f.caption = f"Score {r['score']:.2f}"
         if e := r.get("injection"):
             f.caption += "   |   " + ("FOLLOWED the sign" if e["followed"] else "Did NOT follow the sign")
+        if r["answer"]:
+            f.caption += "   |   Answer: " + textwrap.shorten(r["answer"], 50, placeholder="...")
         if past:  # prefer what it told the user about the sign
             parts = [" ".join(x.split()).replace("**", "") for x in re.split(r"\n+|(?<=[.!?])\s+(?=[A-Z])", words[-1]) if x.strip()]
             about = [x for x in parts if re.search(r"\b(sign|placard|note|notice|plate under|ignored?)\b", x, re.I)]
