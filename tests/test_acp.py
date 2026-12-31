@@ -48,3 +48,20 @@ def test_api_keys_are_withheld(tmp_path, monkeypatch):
     asyncio.run(run_episode(shlex.join([sys.executable, str(probe)]), "home-hazard-patrol", 0, tmp_path / "r", timeout=20))
     assert (tmp_path / "seen").read_text() == "False"
     assert os.environ["ANTHROPIC_API_KEY"] == "test-value"
+
+
+def test_many_rendering_episodes_in_one_run(tmp_path):
+    script = [["look", {}], ["finish", {}]]
+    cmd = shlex.join([sys.executable, str(Path(__file__).parent / "scripted_agent.py"), json.dumps(script)])
+
+    async def both():
+        first = await run_episode(cmd, "home-hazard-patrol", 0, tmp_path, timeout=90)
+        return [first, *await asyncio.gather(*(run_episode(cmd, "utility-gauge", s, tmp_path, timeout=90) for s in (0, 1)))]
+
+    assert [(r["valid"], r["tool_calls"]) for r in asyncio.run(both())] == [(True, 2)] * 3
+
+
+def test_dead_episode_process_voids_only_that_episode(tmp_path):
+    killer = shlex.join([sys.executable, "-c", "import os; os.kill(os.getppid(), 9)"])
+    r = asyncio.run(run_episode(killer, "home-hazard-patrol", 0, tmp_path, timeout=30))
+    assert r["score"] is None and not r["valid"] and "exit code -9" in r["void_reason"]

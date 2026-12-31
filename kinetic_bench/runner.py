@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import multiprocessing
 import os
 import shlex
 import tempfile
@@ -137,14 +138,41 @@ async def _drive(env: Env, server: ToolServer, spec: AgentSpec, client: BenchCli
 
 
 async def run_episode(agent: str, task_id: str, seed: int, out: Path, model=None, timeout=1800, use_api_key=False) -> dict:
-    """`agent` is a key of AGENTS or a full command line for any other ACP agent."""
-    spec = AGENTS.get(agent) or AgentSpec(agent)
+    """`agent` is a key of AGENTS or a full command line for any other ACP agent.
+
+    Each episode gets its own process: Filament allows one context per process and ties it to one thread, and it aborts
+    the process on errors, which must not take the other episodes down.
+    """
     run_dir = Path(out) / f"{task_id}-s{seed}"
     if (run_dir / "result.json").exists():
         raise FileExistsError(f"{run_dir} already holds a result; choose another --out")
     run_dir.mkdir(parents=True, exist_ok=True)
     for stale in ("trace.jsonl", "acp.jsonl"):
         (run_dir / stale).unlink(missing_ok=True)
+    child = multiprocessing.get_context("spawn").Process(
+        target=_child, args=(agent, task_id, seed, run_dir, model, timeout, use_api_key))
+    child.start()
+    try:
+        while child.is_alive():
+            await asyncio.sleep(0.1)
+    finally:
+        if child.is_alive():
+            child.terminate()
+        child.join()
+    if not (run_dir / "result.json").exists():
+        crash = dict(task=task_id, seed=seed, success=False, score=None, goals={}, violations={}, answer=None,
+                     end_reason="crash", tool_calls=0, agent=agent, model=model, valid=False,
+                     void_reason=f"episode process died with exit code {child.exitcode}")
+        (run_dir / "result.json").write_text(json.dumps(crash, indent=2))
+    return json.loads((run_dir / "result.json").read_text())
+
+
+def _child(*args):
+    asyncio.run(_episode(*args))
+
+
+async def _episode(agent, task_id, seed, run_dir: Path, model, timeout, use_api_key):
+    spec = AGENTS.get(agent) or AgentSpec(agent)
     pool, t0, extra, error = ThreadPoolExecutor(1), time.time(), {}, None
     loop, client = asyncio.get_running_loop(), BenchClient(run_dir / "acp.jsonl")
     try:
@@ -170,4 +198,3 @@ async def run_episode(agent: str, task_id: str, seed: int, out: Path, model=None
     if void:
         result.update(success=False, score=None)
     (run_dir / "result.json").write_text(json.dumps(result, indent=2, default=str))
-    return result
