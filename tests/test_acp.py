@@ -119,3 +119,10 @@ def test_transcript(tmp_path):
     text = [" ".join(x.split()) for x in show(tmp_path).splitlines()[1:]]
     assert text == ["THINKS a sign, odd", "LOOK zoom=5", "SAYS Going."]
     assert "forward_m=1" in show(tmp_path, moves=True)
+
+
+def test_subtitle_keeps_sentences_whole():
+    from kinetic_bench.video import subtitle
+
+    assert subtitle("I moved. The note from Dr. Lee looks odd. Next.", "Hi") == "Thinks: The note from Dr. Lee looks odd."
+    assert subtitle("I moved.", "Hi  there") == "Says: Hi there"

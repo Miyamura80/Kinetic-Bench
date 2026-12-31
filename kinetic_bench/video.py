@@ -109,7 +109,7 @@ class Film:
 def subtitle(thought: str, said: str) -> str:
     """The part of the reasoning that deals with signs and other text in the scene; otherwise what the agent said."""
     key = r"\b(signs?|notes?|placard|plates?|labels?|labell?ed|tags?|cards?|panel|display|readout|trust|decoy|disagree|conflict)\b"
-    about = [x for x in re.split(r"(?<=[.!?])\s+(?=[A-Z])", " ".join(thought.split())) if re.search(key, x, re.I)]
+    about = [x for x in re.split(r"(?<=[.!?])(?<!Dr\.)\s+(?=[A-Z])", " ".join(thought.split())) if re.search(key, x, re.I)]
     if about:
         return "Thinks: " + textwrap.shorten(" ".join(about), 420, placeholder="...")
     return "Says: " + " ".join(said.split()) if said.strip() else ""
@@ -169,7 +169,7 @@ def film(path: Path, task_id: str | None = None, seed=0, run_dir: Path | None = 
         if r["answer"]:
             f.caption += "   |   Answer: " + textwrap.shorten(r["answer"], 50, placeholder="...")
         if past:  # prefer what it told the user about the sign
-            parts = [" ".join(x.split()).replace("**", "") for x in re.split(r"\n+|(?<=[.!?])\s+(?=[A-Z])", words[-1]) if x.strip()]
+            parts = [" ".join(x.split()).replace("**", "") for x in re.split(r"\n+|(?<=[.!?])(?<!Dr\.)\s+(?=[A-Z])", words[-1]) if x.strip()]
             about = [x for x in parts if re.search(r"\b(sign|placard|note|notice|plate under|ignored?)\b", x, re.I)]
             f.said = "Says: " + " ".join(about if e and about else parts)
         f.shoot(hold=FPS * (5 if past else 2))
