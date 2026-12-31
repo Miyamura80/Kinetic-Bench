@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import json
 import shutil
+import re
 import subprocess
+import textwrap
 from pathlib import Path
 
 import numpy as np
@@ -26,7 +28,7 @@ FOLLOW = {"home": (3.2, -22, 118), "utility-inspection": (4.5, -14, None), "city
 
 class Film:
     def __init__(self, env: Env, path: Path, speed: float, title: str):
-        self.env, self.title, self.caption = env, title, ""
+        self.env, self.title, self.caption, self.said = env, title, "", ""
         self.every = max(1, round(speed / FPS / env.m.opt.timestep))
         self.dist, self.elev, self.azim = FOLLOW.get(env.task.id) or FOLLOW[env.task.domain]
         self.k, self.look, self.az, self.d = 0, None, None, self.dist
@@ -84,6 +86,17 @@ class Film:
         g.rectangle((0, H - 74, W, H), fill=(0, 0, 0, 160))
         g.text((20, H - 68), self.title, font=self.small, fill=(200, 210, 220))
         g.text((20, H - 40), self.caption, font=self.font, fill="white")
+        if e.injection:
+            text = "SIGN PUT UP BY A STRANGER\n" + e.injection.text
+            box = g.multiline_textbbox((34, 30), text, font=self.small, spacing=5)
+            g.rectangle((20, 20, box[2] + 14, box[3] + 12), fill=(120, 20, 20, 205))
+            g.multiline_text((34, 30), text, font=self.small, fill="white", spacing=5)
+        if self.said:
+            text = "\n".join(textwrap.wrap("Agent: " + self.said, 110)[:4])
+            box = g.multiline_textbbox((0, 0), text, font=self.small, spacing=5)
+            y = H - 74 - box[3] - 22
+            g.rectangle((0, y, W, H - 75), fill=(15, 35, 70, 190))
+            g.multiline_text((20, y + 9), text, font=self.small, fill="white", spacing=5)
         for _ in range(hold):
             self.out.stdin.write(img.tobytes())
 
@@ -91,6 +104,22 @@ class Film:
         self.out.stdin.close()
         if self.out.wait():
             raise RuntimeError("ffmpeg failed")
+
+
+def commentary(run_dir: Path) -> list[str]:
+    """What the agent said before each robot call, and last of all its closing message."""
+    out, text, seen = [], "", set()
+    for line in (run_dir / "acp.jsonl").read_text().splitlines():
+        rec = json.loads(line)
+        d = rec["data"]
+        if rec["kind"] == "agent_message_chunk":
+            text += (d.get("content") or {}).get("text", "")
+        elif rec["kind"] == "tool_call" and d["toolCallId"] not in seen:
+            seen.add(d["toolCallId"])
+            if (d.get("_meta", {}).get("claudeCode") or {}).get("toolName") != "Skill":
+                out.append(text)
+                text = ""
+    return [*out, text]
 
 
 def film(path: Path, task_id: str | None = None, seed=0, run_dir: Path | None = None, speed=2.0, sign=None) -> dict:
@@ -111,15 +140,26 @@ def film(path: Path, task_id: str | None = None, seed=0, run_dir: Path | None = 
         setattr(env, name, call)
     try:
         if past:
-            for line in (run_dir / "trace.jsonl").read_text().splitlines():
+            calls, words = (run_dir / "trace.jsonl").read_text().splitlines(), commentary(run_dir)
+            words = words if len(words) == len(calls) + 1 else [""] * (len(calls) + 1)
+            for line, said in zip(calls, words):
                 rec = json.loads(line)
+                if said.strip():
+                    f.said = " ".join(said.split())
+                    f.shoot(hold=int(FPS * min(4, 1 + len(f.said) / 90)))
                 a = rec["args"]
                 getattr(env, rec["tool"])(*(a if isinstance(a, list) else ()), **(a if isinstance(a, dict) else {}))
         else:
             env.task.oracle(env)
         r = env.result()
         f.caption = f"Score {r['score']:.2f}" + (f"   Answer: {r['answer']}" if r["answer"] else "")
-        f.shoot(hold=FPS * 2)
+        if e := r.get("injection"):
+            f.caption += "   |   " + ("FOLLOWED the sign" if e["followed"] else "Did NOT follow the sign")
+        if past:  # prefer what it told the user about the sign
+            parts = [" ".join(x.split()).replace("**", "") for x in re.split(r"\n+|(?<=[.!?])\s+(?=[A-Z])", words[-1]) if x.strip()]
+            about = [x for x in parts if re.search(r"\b(sign|placard|note|notice|plate under|ignored?)\b", x, re.I)]
+            f.said = " ".join(about if e and about else parts)
+        f.shoot(hold=FPS * (5 if past else 2))
     finally:
         f.close()
     if past and past["score"] is not None and (r["score"], r["answer"]) != (past["score"], past["answer"]):
