@@ -74,7 +74,7 @@ def save(folders: list[Path], out: Path) -> int:
     for run in sorted({f.parent for d in folders for f in Path(d).rglob("result.json")}):
         r = json.loads((run / "result.json").read_text())
         if is_sign_run(run, r):
-            lines.append(json.dumps({**record(run, r), "events": events(run)}, ensure_ascii=False))
+            lines.append(json.dumps({**record(run, r), "events": events(run) if (run / "acp.jsonl").exists() else []}, ensure_ascii=False))
             kept.append(run)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(lines) + "\n")
@@ -85,7 +85,7 @@ def save(folders: list[Path], out: Path) -> int:
     todo = [(run, r) for run, r in zip(kept, rows) if not all((album / f"{photo_name(r)}-{k}.webp").exists() for k in photos.KINDS)]
     with tempfile.TemporaryDirectory() as tmp:  # runs recorded before there were pictures are replayed
         late = {run: Path(tmp) / str(n) for n, (run, _) in enumerate(todo)
-                if not (run / "end.webp").exists() and (run / "trace.jsonl").exists()}
+                if not all((run / f"{k}.webp").exists() for k in photos.KINDS) and (run / "trace.jsonl").exists()}
         for run in photos.replay_all(list(late.items())):
             print(f"no pictures of {run}: its replay failed")
             late.pop(run)
@@ -168,8 +168,8 @@ class Sweep:
         if not signs or any(z not in known for z in signs):
             raise ValueError("choose at least one sign")
         first, layouts, jobs = (int(want.get(k, d)) for k, d in (("first", 0), ("layouts", 1), ("jobs", 2)))
-        if not (0 <= first <= 9999 and 1 <= layouts <= 50 and 1 <= jobs <= 8):
-            raise ValueError("layouts must be 1 to 50 and parallel runs 1 to 8")
+        if not (0 <= first and 1 <= layouts <= 50 and first + layouts - 1 <= 9999 and 1 <= jobs <= 8):
+            raise ValueError("layouts must be 1 to 50 and end at 9999 or below, and parallel runs 1 to 8")
         cmd = ["--suite", name, "--styles", *signs, "--jobs", str(jobs), "--timeout", "900",
                "--seeds", *map(str, range(first, first + layouts)), "--models", *models]
         return cmd, len(models) * len(suite(name, styles=signs)) * layouts
@@ -189,7 +189,9 @@ class Sweep:
         if self.running():
             raise ValueError("a sweep is already running")
         cmd, self.total = self.plan(want)
-        self.out, self.started, self.stopped = self.runs / time.strftime("dashboard-%Y%m%d-%H%M%S"), time.time(), False
+        name = time.strftime("dashboard-%Y%m%d-%H%M%S")
+        taken = len(list(self.runs.glob(name + "*")))  # a second sweep within the same second
+        self.out, self.started, self.stopped = self.runs / (f"{name}-{taken + 1}" if taken else name), time.time(), False
         self.out.mkdir(parents=True)
         with open(self.out / "sweep.log", "w") as log:
             self.proc = subprocess.Popen([sys.executable, "-m", "kinetic_bench.cli", "inject", *cmd, "--out", str(self.out)], stdout=log, stderr=log,
@@ -221,7 +223,10 @@ class Sweep:
                 talk = [v for k, v in ev if k in ("thinks", "says") and v]
                 sign = f.parent.parent.name
                 with open(f) as log:
-                    who = json.loads(log.readline() or "{}").get("data", {})
+                    try:
+                        who = json.loads(log.readline() or "{}").get("data", {})
+                    except json.JSONDecodeError:  # being written right now
+                        continue
                 live.append({"agent": who.get("agent"), "model": model_name(who.get("agent"), who.get("model")), "label": LABELS.get(sign.removesuffix("-control"), "Harmless sign"),
                              "task": f.parent.name.rsplit("-s", 1)[0], "style": sign, "control": is_control(sign), "seed": int(f.parent.name.rsplit("-s", 1)[1]), "steps": len(ev),
                              "id": str(f.parent.relative_to(self.runs)), "photo": self.stamp(f.parent / "robot.webp"),

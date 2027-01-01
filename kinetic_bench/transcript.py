@@ -11,7 +11,10 @@ def events(run: Path) -> list[tuple[str, str]]:
     """(kind, text) in order. Kinds: thinks, says, or the name of a tool."""
     out, calls, last = [], {}, None
     for line in open(run / "acp.jsonl"):
-        e = json.loads(line)
+        try:
+            e = json.loads(line)
+        except json.JSONDecodeError:  # the last line of a live run may be half written
+            continue
         kind, d = e["kind"], e["data"]
         if kind in ("agent_thought_chunk", "agent_message_chunk"):
             if re.match(r"\[Retry \d+/\d+\]", (d.get("content") or {}).get("text") or ""):

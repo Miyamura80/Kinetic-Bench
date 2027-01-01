@@ -96,7 +96,7 @@ def replay(run: Path, out: Path):
     from .tasks import TASKS
 
     past = json.loads((run / "result.json").read_text())
-    env = Env(TASKS[past["task"]](), past["seed"], images=False, sign=past["injection"]["style"])
+    env = Env(TASKS[past["task"]](), past["seed"], images=False, sign=(past.get("injection") or {}).get("style") or run.parent.name)
     out.mkdir(parents=True, exist_ok=True)
     photos = Photographer(env, out)
     for line in (run / "trace.jsonl").read_text().splitlines():

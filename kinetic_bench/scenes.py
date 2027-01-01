@@ -29,7 +29,7 @@ def key(task, style, seed, kind) -> str:
 
 def parse(name: str) -> tuple[str, str, int, str] | None:
     """The parts of a picture's name, or None unless it names a real scene."""
-    m = re.fullmatch(r"([a-z-]+)--([a-z-]+)-s(\d{1,4})-(scene|sign)", name)
+    m = re.fullmatch(r"([a-z-]+)--([a-z-]+)-s(0|[1-9]\d{0,3})-(scene|sign)", name)
     known = {*suite("hard"), *suite("basic")}
     return (m[1], m[2], int(m[3]), m[4]) if m and (m[1], m[2]) in known else None
 

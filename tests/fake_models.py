@@ -38,9 +38,7 @@ class FakeModels:
 
             def do_POST(self):
                 body = self.rfile.read(int(self.headers.get("content-length") or 0))
-                if self.headers.get("content-encoding") == "zstd":
-                    from compression import zstd
-                    body = zstd.decompress(body)
+                assert not self.headers.get("content-encoding"), "the adapters send plain JSON to a local server"
                 body = json.loads(body or b"{}")
                 fake.asked.append(self.path)
                 if "generateContent" in self.path.replace("streamG", "g") or "GenerateContent" in self.path:

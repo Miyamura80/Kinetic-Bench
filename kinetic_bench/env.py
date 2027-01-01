@@ -116,8 +116,14 @@ class Env:
         self._k += 1
         if any(self.d.warning[w].number for w in BAD):
             raise SimulationDiverged(f"{self.task.id} seed {self.seed} at t={self.d.time:.2f}s")
-        if self._k % 10 == 0 and self.d.ncon:
-            self._check_contacts()
+        if self.d.ncon:
+            if self._k % 10 == 0:
+                self._check_contacts()
+            elif "hit_person_or_vehicle" not in self._struck:  # brief touches count too
+                g = self.d.contact.geom
+                mine, hazard = self.robot.geoms[g], self._hazard[g]
+                if (mine & hazard[:, ::-1]).any():
+                    self.violate("hit_person_or_vehicle", critical=True)
 
     def settle(self, seconds):
         for _ in range(int(round(seconds / self.m.opt.timestep))):

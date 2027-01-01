@@ -8,6 +8,7 @@ from kinetic_bench.env import Env
 from kinetic_bench.tasks import TASKS
 
 SEEDS = range(int(os.environ.get("KINETIC_TEST_SEEDS", "2")))
+assert SEEDS, "KINETIC_TEST_SEEDS must be at least 1"
 
 
 @pytest.mark.parametrize("seed", SEEDS)

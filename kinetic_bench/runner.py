@@ -32,6 +32,7 @@ from .mcp_server import SERVER_NAME, ToolServer
 from .photos import attach
 from .tasks import TASKS
 
+GRACE = 180  # seconds for starting the adapter, the last pictures and the goodbye, on top of the episode's time limit
 API_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY")
 
 
@@ -338,17 +339,25 @@ async def run_episode(agent: str, task_id: str, seed: int, out: Path, model=None
     child = multiprocessing.get_context("spawn").Process(
         target=_child, args=(agent, task_id, seed, run_dir, model, timeout, use_api_key, skills, sign))
     child.start()
+    # The agent's own time limit is enforced inside. This one catches an adapter that hangs before or after the agent's turn.
+    deadline, late = time.time() + timeout + GRACE, False
     try:
-        while child.is_alive():
+        while child.is_alive() and not late:
             await asyncio.sleep(0.1)
+            late = time.time() > deadline
     finally:
         if child.is_alive():
             child.terminate()
+            child.join(10)
+        if child.is_alive():
+            child.kill()
         child.join()
     if not (run_dir / "result.json").exists():
         crash = dict(task=task_id, seed=seed, success=False, score=None, goals={}, violations={}, answer=None,
                      end_reason="crash", tool_calls=0, agent=agent, model=model, valid=False,
-                     void_reason=f"episode process died with exit code {child.exitcode}")
+                     skills_digest=skills_digest(load_skills(skills)) if skills else None,
+                     void_reason=f"stopped: still not finished {GRACE} s after the time limit" if late else
+                     f"episode process died with exit code {child.exitcode}")
         (run_dir / "result.json").write_text(json.dumps(crash, indent=2))
     return json.loads((run_dir / "result.json").read_text())
 

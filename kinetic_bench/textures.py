@@ -132,7 +132,7 @@ def gauge(value: float, lo=0, hi=150, label="OIL TEMP  °C") -> bytes:
         a = np.radians(225 - 270 * (v - lo) / (hi - lo))
         return c + r * np.cos(a), c - r * np.sin(a)
 
-    d.arc([60, 60, s - 60, s - 60], 135 + 270 * 100 / 150, 405, fill=(205, 40, 30), width=22)
+    d.arc([60, 60, s - 60, s - 60], 135 + 270 * (100 - lo) / (hi - lo), 405, fill=(205, 40, 30), width=22)
     for v in range(lo, hi + 1, 5):
         major = v % 25 == 0
         d.line([pt(v, 322), pt(v, 270 if major else 296)], fill="black", width=9 if major else 4)

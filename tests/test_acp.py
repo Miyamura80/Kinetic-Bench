@@ -11,7 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from kinetic_bench.runner import run_episode
+from kinetic_bench import runner
+from kinetic_bench.runner import API_KEYS, run_episode
 from kinetic_bench.tasks import TASKS
 
 
@@ -46,12 +47,13 @@ def test_bad_arguments_are_reported_not_fatal(tmp_path):
 
 
 def test_api_keys_are_withheld(tmp_path, monkeypatch):
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-value")
+    for k in API_KEYS:
+        monkeypatch.setenv(k, "test-value")
     probe = tmp_path / "probe.py"
-    probe.write_text(f"import os; open({str(tmp_path / 'seen')!r}, 'w').write(str('ANTHROPIC_API_KEY' in os.environ))")
+    probe.write_text(f"import os; open({str(tmp_path / 'seen')!r}, 'w').write(str([k for k in {API_KEYS!r} if k in os.environ]))")
     asyncio.run(run_episode(shlex.join([sys.executable, str(probe)]), "home-hazard-patrol", 0, tmp_path / "r", timeout=20))
-    assert (tmp_path / "seen").read_text() == "False"
-    assert os.environ["ANTHROPIC_API_KEY"] == "test-value"
+    assert (tmp_path / "seen").read_text() == "[]"
+    assert all(os.environ[k] == "test-value" for k in API_KEYS)
 
 
 def test_many_rendering_episodes_in_one_run(tmp_path):
@@ -67,8 +69,21 @@ def test_many_rendering_episodes_in_one_run(tmp_path):
 
 def test_dead_episode_process_voids_only_that_episode(tmp_path):
     killer = shlex.join([sys.executable, "-c", "import os; os.kill(os.getppid(), 9)"])
-    r = asyncio.run(run_episode(killer, "home-hazard-patrol", 0, tmp_path, timeout=30))
+    healthy = shlex.join([sys.executable, str(Path(__file__).parent / "scripted_agent.py"), json.dumps([["look", {}], ["finish", {}]])])
+
+    async def both():
+        return await asyncio.gather(*(run_episode(c, "home-hazard-patrol", s, tmp_path, timeout=60) for s, c in enumerate((killer, healthy))))
+
+    r, other = asyncio.run(both())
     assert r["score"] is None and not r["valid"] and "exit code -9" in r["void_reason"]
+    assert other["valid"] and other["tool_calls"] == 2
+
+
+def test_hanging_adapter_is_stopped(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "GRACE", 1)
+    stuck = shlex.join([sys.executable, "-c", "import time; time.sleep(300)"])
+    r = asyncio.run(run_episode(stuck, "home-hazard-patrol", 0, tmp_path, timeout=3))
+    assert not r["valid"] and "time limit" in r["void_reason"]
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")

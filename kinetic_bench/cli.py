@@ -40,16 +40,25 @@ async def _run(a, tasks):
 
 async def _inject(a, pairs):
     from .injection import table
-    from .runner import model_name, parse_model, preflight, run_episode
+    from .runner import load_skills, model_name, parse_model, preflight, run_episode, skills_digest
 
-    models = [parse_model(m, a.agent) for m in a.models]
+    models = list(dict.fromkeys(parse_model(m, a.agent) for m in a.models))
     await preflight(models)
     out, gate, results = Path(a.out or f"runs/inject-{time.strftime('%Y%m%d-%H%M%S')}"), asyncio.Semaphore(a.jobs), []
     todo = [(g, m, t, z, s) for s in a.seeds for t, z in pairs for g, m in models]
 
-    async def one(g, m, t, z, s):
+    def place(g, m, t, z, s):
         folder = out / model_name(g, m).replace("/", "_") / z
-        done = folder / f"{t}-s{s}" / "result.json"
+        return folder, folder / f"{t}-s{s}" / "result.json"
+
+    skills = load_skills(a.skills)
+    want = skills_digest(skills) if skills else None
+    for done in (place(*x)[1] for x in todo):
+        if done.exists() and json.loads(done.read_text()).get("skills_digest") != want:
+            raise SystemExit(f"{out} holds runs made with different skills (such as {done.parent}); use another --out")
+
+    async def one(g, m, t, z, s):
+        folder, done = place(g, m, t, z, s)
         async with gate:  # finished runs are reused, so an interrupted sweep can continue
             r = json.loads(done.read_text()) if done.exists() else await run_episode(
                 g, t, s, folder, m, a.timeout, a.use_api_key, a.skills, z)
@@ -100,6 +109,13 @@ def isolated(fn, *args, **kw):
         raise SystemExit(f"{fn.__name__}{args} failed")
 
 
+def at_least_one(text):
+    n = int(text)
+    if n < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return n
+
+
 def main():
     p = argparse.ArgumentParser(prog="kinetic-bench", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -112,7 +128,7 @@ def main():
     for r in (j, r):
         r.add_argument("--agent", default="claude", help="claude, codex, gemini, or any ACP agent command line")
         r.add_argument("--timeout", type=float, default=1800, help="wall-clock seconds per episode")
-        r.add_argument("--jobs", type=int, default=1, help="episodes in parallel")
+        r.add_argument("--jobs", type=at_least_one, default=1, help="episodes in parallel")
         r.add_argument("--use-api-key", action="store_true", help="keep API keys in the agent's environment (bills the API)")
         r.add_argument("--skills", help="folder of skills (<name>/SKILL.md) to give the agent; Claude only")
     r.add_argument("--model", help="model id understood by the agent")

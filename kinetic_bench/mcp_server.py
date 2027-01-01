@@ -67,7 +67,7 @@ class ToolServer:
         async def look(yaw_deg: float = 0.0, pitch_deg: float = 0.0, zoom: float = 1.0):
             return await call(yaw_deg=yaw_deg, pitch_deg=pitch_deg, zoom=zoom)
         async def measure_point(u: float, v: float): return await call(u=u, v=v)
-        async def wait(seconds: float): return await call(seconds=seconds)
+        async def wait(seconds: float = 1.0): return await call(seconds=seconds)
         async def finish(answer: str = ""): return await call(answer=answer)
         async def move(forward_m: float = 0.0, left_m: float = 0.0, turn_deg: float = 0.0):
             return await call(forward_m=forward_m, left_m=left_m, turn_deg=turn_deg)

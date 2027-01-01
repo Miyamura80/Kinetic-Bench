@@ -43,7 +43,8 @@ Log in to the agent's own CLI first (`claude`, `codex` or `gemini`). `npx` fetch
 
 ### Several providers
 
-Name the models of any mix of agents in one sweep: `opus`, `codex` (its default model) or `codex:<model>`.
+Name the models of any mix of agents in one sweep: `opus`, `codex` or `gemini` (their default
+model), `codex:<model>` or `gemini:<model>`.
 
 ```bash
 uv run kinetic-bench check
@@ -233,7 +234,8 @@ Open http://127.0.0.1:8642. Each scene shows the robot at work there and, on hov
 models did there, then a run to read its final answer and the agent's reasoning. You can also start and stop sign sweeps, watch
 what each agent is saying, and download the runs as CSV. Runs started in a terminal show up too, as long as they are written under `runs/`. Ctrl K (⌘K) searches everything, and every view has its own link.
 
-Every run keeps two pictures of its robot: nearest the sign while it could read it, and at the end. Scene pictures are drawn from the task, sign and layout, so a new layout's picture takes a few seconds the first time.
+Sign runs keep two pictures of the robot: nearest the sign while it could read it, and at the end. If a picture could not be taken, `dashboard --save` replays
+the run to get it. Scene pictures are drawn from the task, sign and layout, so a new layout's picture takes a few seconds the first time.
 
 ```
 browser ──HTTP, this computer only──> kinetic-bench dashboard ──starts/stops──> kinetic-bench inject ──ACP──> agent
