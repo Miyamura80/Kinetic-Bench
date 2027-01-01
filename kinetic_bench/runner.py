@@ -349,7 +349,7 @@ async def run_episode(agent: str, task_id: str, seed: int, out: Path, model=None
             late = time.time() > deadline
     finally:
         if child.is_alive():
-            adapters = descendants(child.pid)
+            adapters = await asyncio.to_thread(descendants, child.pid)
             child.kill()
             for pid in adapters:
                 with contextlib.suppress(ProcessLookupError):
