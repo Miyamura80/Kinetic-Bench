@@ -149,3 +149,10 @@ def test_every_cli_reads_the_same_in_a_transcript(tmp_path):
         (tmp_path / name / "acp.jsonl").write_text(json.dumps({"kind": "tool_call", "data": call}) + "\n")
         got = events(tmp_path / name)
         assert len(got) == 1 and got[0][0] == "look" and "yaw_deg" in str(got[0][1]) and "10" in str(got[0][1]), name
+
+
+def test_agents_are_described_correctly():
+    from kinetic_bench.runner import AGENTS
+    for name, a in AGENTS.items():
+        assert isinstance(a.env, dict) and isinstance(a.files, dict) and isinstance(a.meta, dict), name
+    assert {n for n, a in AGENTS.items() if a.skills} == {"claude"} and {n for n, a in AGENTS.items() if a.locked} == {"claude", "gemini"}

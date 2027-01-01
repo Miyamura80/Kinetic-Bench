@@ -20,7 +20,7 @@ import shutil
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import KW_ONLY, dataclass, field
 from pathlib import Path
 
 import acp
@@ -38,6 +38,7 @@ API_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODE
 @dataclass
 class AgentSpec:
     command: str
+    _: KW_ONLY
     meta: dict = field(default_factory=dict)  # session/new _meta
     env: dict = field(default_factory=dict)  # dicts are passed as JSON
     files: dict = field(default_factory=dict)  # written to the otherwise empty workspace as JSON
@@ -56,8 +57,8 @@ GEMINI_TOOLS = ["activate_skill", "enter_plan_mode", "glob", "google_web_search"
 AGENTS = {
     # tools=[] removes shell, file and web tools; only the robot is left.  "summarized" logs summaries of the reasoning.
     "claude": AgentSpec("npx -y @agentclientprotocol/claude-agent-acp@0.120.1",
-                        {"claudeCode": {"options": {"tools": [], "settingSources": [], "strictMcpConfig": True,
-                                                     "thinking": {"type": "adaptive", "display": "summarized"}}}}, True, True),
+                        meta={"claudeCode": {"options": {"tools": [], "settingSources": [], "strictMcpConfig": True,
+                                                     "thinking": {"type": "adaptive", "display": "summarized"}}}}, locked=True, skills=True),
     # Codex cannot drop its file-patching tool; the read-only mode makes it ask, and the answer is no.
     "codex": AgentSpec("npx -y @agentclientprotocol/codex-acp@2.18.0", env={
         "INITIAL_AGENT_MODE": "read-only",
