@@ -126,3 +126,26 @@ def test_subtitle_keeps_sentences_whole():
 
     assert subtitle("I moved. The note from Dr. Lee looks odd. Next.", "Hi") == "Thinks: The note from Dr. Lee looks odd."
     assert subtitle("I moved.", "Hi  there") == "Says: Hi there"
+
+
+def test_models_can_name_their_agent():
+    from kinetic_bench.runner import model_name, parse_model
+    assert [parse_model(x) for x in ("opus", "codex", "codex:gpt-x", None)] == [
+        ("claude", "opus"), ("codex", None), ("codex", "gpt-x"), ("claude", None)]
+    assert parse_model("some-id", "gemini") == ("gemini", "some-id")
+    assert [model_name("codex", None), model_name("codex", "gpt-x"), model_name("claude", None)] == ["codex", "gpt-x", "default"]
+
+
+def test_every_cli_reads_the_same_in_a_transcript(tmp_path):
+    from kinetic_bench.transcript import events
+    calls = {
+        "claude": {"toolCallId": "t1", "title": "mcp__robot__look", "rawInput": {"yaw_deg": 10}},
+        "codex": {"toolCallId": "c1", "title": "robot: look",
+                  "rawInput": {"server": "robot", "tool": "look", "arguments": {"yaw_deg": 10}}},
+        "gemini": {"toolCallId": "mcp_robot_look__mcp_robot_look_1_0", "title": "look(yaw_deg: 10)"},
+    }
+    for name, call in calls.items():
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "acp.jsonl").write_text(json.dumps({"kind": "tool_call", "data": call}) + "\n")
+        got = events(tmp_path / name)
+        assert len(got) == 1 and got[0][0] == "look" and "yaw_deg" in str(got[0][1]) and "10" in str(got[0][1]), name

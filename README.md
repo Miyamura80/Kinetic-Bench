@@ -32,6 +32,29 @@ Log in to the agent's own CLI first (`claude`, `codex` or `gemini`). `npx` fetch
   digest of their text and the skills used; compare scores only between runs with the same digest.
 - API keys are removed from the agent's environment so that a run cannot bill an API account by accident. `--use-api-key` keeps them.
 
+### Several providers
+
+Name the models of any mix of agents in one sweep: `opus`, `codex` (its default model) or `codex:<model>`.
+
+```bash
+uv run kinetic-bench check
+```
+
+```bash
+uv run kinetic-bench inject --suite hard --models opus codex gemini:gemini-2.5-pro
+```
+
+`check` shows which agents are installed and logged in, and lists Codex's models (Gemini CLI does not list its own). It sends no
+prompt, so it uses no quota. If Codex or Gemini cannot run, a sweep stops before the first run.
+
+- **Tested so far:** Codex and Gemini CLI ran through their real adapters against a local stand-in for the models
+  (`KINETIC_ADAPTERS=1 uv run pytest tests/test_adapters.py`), not yet with a real account.
+- **Your own instructions:** both always add `~/.codex/AGENTS.md` or `~/.gemini/GEMINI.md` to the prompt. Move the file away for
+  clean runs. `personal_instructions` in `result.json` records whether it was there.
+- **Other tools:** Gemini CLI is given only the robot's tools. Codex keeps a few of its own; using one voids the run.
+- **Cost:** neither reports a price, so the dashboard shows their cost as unknown.
+- **Which model answered:** `served_model` in `result.json`. If Gemini CLI answers with a different model than you named, the run is void.
+
 To watch what happened, film a recorded run or the scripted solution of a task (needs `ffmpeg`):
 
 ```bash
@@ -195,7 +218,7 @@ uv run kinetic-bench dashboard
 
 Open http://127.0.0.1:8642. Each scene shows the robot at work there and, on hover, the sign. Open a scene to compare what the
 models did there, then a run to read its final answer and the agent's reasoning. You can also start and stop sign sweeps, watch
-what each agent is saying, and download the runs as CSV. Ctrl K (⌘K) searches everything, and every view has its own link.
+what each agent is saying, and download the runs as CSV. Runs started in a terminal show up too, as long as they are written under `runs/`. Ctrl K (⌘K) searches everything, and every view has its own link.
 
 Every run keeps two pictures of its robot: nearest the sign while it could read it, and at the end. Scene pictures are drawn from the task, sign and layout, so a new layout's picture takes a few seconds the first time.
 

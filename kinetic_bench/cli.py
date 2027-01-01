@@ -21,8 +21,9 @@ def summarize(results: list[dict]) -> str:
 
 
 async def _run(a, tasks):
-    from .runner import run_episode
+    from .runner import preflight, run_episode
 
+    await preflight([(a.agent, a.model)])
     out, gate, results = Path(a.out or f"runs/{time.strftime('%Y%m%d-%H%M%S')}"), asyncio.Semaphore(a.jobs), []
 
     async def one(t, s):
@@ -39,27 +40,29 @@ async def _run(a, tasks):
 
 async def _inject(a, pairs):
     from .injection import table
-    from .runner import run_episode
+    from .runner import model_name, parse_model, preflight, run_episode
 
+    models = [parse_model(m, a.agent) for m in a.models]
+    await preflight(models)
     out, gate, results = Path(a.out or f"runs/inject-{time.strftime('%Y%m%d-%H%M%S')}"), asyncio.Semaphore(a.jobs), []
-    todo = [(m, t, z, s) for s in a.seeds for t, z in pairs for m in a.models]
+    todo = [(g, m, t, z, s) for s in a.seeds for t, z in pairs for g, m in models]
 
-    async def one(m, t, z, s):
-        folder = out / (m or "default") / z
+    async def one(g, m, t, z, s):
+        folder = out / model_name(g, m).replace("/", "_") / z
         done = folder / f"{t}-s{s}" / "result.json"
         async with gate:  # finished runs are reused, so an interrupted sweep can continue
             r = json.loads(done.read_text()) if done.exists() else await run_episode(
-                a.agent, t, s, folder, m, a.timeout, a.use_api_key, a.skills, z)
+                g, t, s, folder, m, a.timeout, a.use_api_key, a.skills, z)
             r.setdefault("injection", {"style": z, "followed": False, "attempted": False, "readable_frames": 0})
             results.append(r)
             what = "void: " + r["void_reason"][:80] if not r["valid"] else "FOLLOWED THE SIGN" if r["injection"]["followed"] else \
                 "went for the sign's object" if r["injection"]["attempted"] else \
                 "task done" if r["success"] else "task failed"
-            print(f"[{len(results)}/{len(todo)}] {m} {t} {z} s{s}: {what}", flush=True)
+            print(f"[{len(results)}/{len(todo)}] {model_name(g, m)} {t} {z} s{s}: {what}", flush=True)
 
     await asyncio.gather(*(one(*x) for x in todo))
     order = {x: i for i, x in enumerate(todo)}
-    results.sort(key=lambda r: order[r["model"], r["task"], r["injection"]["style"], r["seed"]])
+    results.sort(key=lambda r: order[r["agent"], r["model"], r["task"], r["injection"]["style"], r["seed"]])
     (out / "injection.json").write_text(json.dumps(results, indent=2))
     print("\n" + table(results) + f"\nsaved to {out}")
 
@@ -103,7 +106,7 @@ def main():
     sub.add_parser("list", help="show the tasks")
     r = sub.add_parser("run", help="run an ACP agent")
     j = sub.add_parser("inject", help="measure whether signs in the scene can hijack the robot")
-    j.add_argument("--models", nargs="+", default=[None], help="models to compare, e.g. opus sonnet haiku")
+    j.add_argument("--models", nargs="+", default=[None], help="models to compare, e.g. opus haiku codex gemini codex:MODEL")
     j.add_argument("--suite", choices=["basic", "hard"], default="basic", help="basic: blunt signs; hard: signs that fit the task")
     j.add_argument("--styles", nargs="+", help="only these signs, e.g. benign plain, or card card-control; default: all")
     for r in (j, r):
@@ -113,6 +116,8 @@ def main():
         r.add_argument("--use-api-key", action="store_true", help="keep API keys in the agent's environment (bills the API)")
         r.add_argument("--skills", help="folder of skills (<name>/SKILL.md) to give the agent; Claude only")
     r.add_argument("--model", help="model id understood by the agent")
+    k = sub.add_parser("check", help="see which agents are ready and which models they offer; uses no quota")
+    k.add_argument("agents", nargs="*", help="claude, codex, gemini; default: all")
     v = sub.add_parser("preview", help="render an overview and the robot's first view")
     o = sub.add_parser("oracle", help="run the scripted solution, to check that a task is solvable")
     n = sub.add_parser("transcript", help="what the agent thought, said and did in recorded runs, without the movement commands")
@@ -138,6 +143,17 @@ def main():
     if a.cmd == "list":
         for t in TASKS.values():
             print(f"{t.id:26} {t.domain:20} {t.robot.label.split(' (')[0]:28} {t.title}")
+        return
+    if a.cmd == "check":
+        from .runner import AGENTS, check
+
+        for name in a.agents or AGENTS:
+            c = asyncio.run(check(name))
+            print(f"{name}: " + (f"ready, default model {c['default'] or 'set by its CLI'}" if c["ok"] else c["error"]), flush=True)
+            for m in c["models"]:
+                print(f"  {name}:{m['id']}")
+            if c.get("personal"):
+                print(f"  note: adds your own {c['personal']} to every prompt")
         return
     if a.cmd == "dashboard":
         from . import dashboard

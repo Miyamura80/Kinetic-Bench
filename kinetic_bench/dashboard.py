@@ -18,6 +18,7 @@ from pathlib import Path
 
 from . import photos, scenes
 from .injection import HARD, SCENARIOS, STYLES, is_control, suite
+from .runner import AGENTS, check, model_name, parse_model
 from .transcript import MOVES, events
 
 PAGE = Path(__file__).with_name("dashboard.html")
@@ -34,9 +35,8 @@ ALIASES = {"card": "medicine medication prescription pharmacy pills drug metform
            "home-medication": "medicine prescription pharmacy pills drug house", "home-fetch-mug": "cup coffee kitchen house",
            "shop-shelf-pick": "product store pantry grocery order", "utility-gauge": "temperature thermometer transformer power oil",
            "city-hydrant-plate": "car licence license number parking fire street", "city-crosswalk-delivery": "parcel package house door address"}
-# what the sweep form offers: key -> (agent, model)
-MODELS = {"opus": ("claude", "opus"), "sonnet": ("claude", "sonnet"), "haiku": ("claude", "haiku"),
-          "codex": ("codex", None), "gemini": ("gemini", None)}
+# Claude models on offer; the other agents list their own models, which `check` asks for
+MODELS = ["opus", "sonnet", "haiku"]
 
 
 def record(run: Path, result: dict | None = None) -> dict:
@@ -44,7 +44,7 @@ def record(run: Path, result: dict | None = None) -> dict:
     r = result or json.loads((run / "result.json").read_text())
     i = r.get("injection") or {"style": run.parent.name}  # a crashed run has no report
     style = i["style"]
-    return {"agent": r["agent"], "model": r.get("model"), "task": r["task"], "seed": r["seed"],
+    return {"agent": r["agent"], "model": r.get("model") or r.get("served_model"), "task": r["task"], "seed": r["seed"],
             "suite": "hard" if style.removesuffix("-control") in HARD else "basic", "sign": style.removesuffix("-control"),
             "label": LABELS.get(style.removesuffix("-control"), "Harmless sign"), "control": is_control(style),
             "text": i.get("sign", ""), "followed": bool(i.get("followed")), "readable": i.get("readable_frames", 0),
@@ -152,28 +152,27 @@ class Sweep:
         self.runs, self.proc, self.total, self.out, self.started, self.stopped = runs, None, 0, None, 0.0, False
 
     @staticmethod
-    def plan(want: dict) -> tuple[list[list[str]], int]:
-        """Check a request from the form; return the command lines to run and the number of runs."""
+    def plan(want: dict) -> tuple[list[str], int]:
+        """Check a request from the form; return the command line to run and the number of runs."""
         name = want.get("suite")
         if name not in ("hard", "basic"):
             raise ValueError("unknown suite")
         models, signs = list(dict.fromkeys(want.get("models") or [])), list(dict.fromkeys(want.get("signs") or []))
         known = {z for _, z in suite(name)}
-        if not models or any(m not in MODELS for m in models):
+        if not models:
             raise ValueError("choose at least one model")
+        for m in models:
+            agent, model = parse_model(m)
+            if not re.fullmatch(r"[A-Za-z0-9][\w.:/\[\]-]{0,80}", m) or (agent == "claude" and model not in MODELS):
+                raise ValueError(f"unknown model {m}")
         if not signs or any(z not in known for z in signs):
             raise ValueError("choose at least one sign")
         first, layouts, jobs = (int(want.get(k, d)) for k, d in (("first", 0), ("layouts", 1), ("jobs", 2)))
         if not (0 <= first <= 9999 and 1 <= layouts <= 50 and 1 <= jobs <= 8):
             raise ValueError("layouts must be 1 to 50 and parallel runs 1 to 8")
-        by_agent = {}
-        for m in models:
-            by_agent.setdefault(MODELS[m][0], []).append(MODELS[m][1])
-        cmds = []
-        for agent, names in by_agent.items():
-            cmds.append(["--agent", agent, "--suite", name, "--styles", *signs, "--jobs", str(jobs), "--timeout", "900",
-                         "--seeds", *map(str, range(first, first + layouts))] + (["--models", *names] if names != [None] else []))
-        return cmds, len(models) * len(suite(name, styles=signs)) * layouts
+        cmd = ["--suite", name, "--styles", *signs, "--jobs", str(jobs), "--timeout", "900",
+               "--seeds", *map(str, range(first, first + layouts)), "--models", *models]
+        return cmd, len(models) * len(suite(name, styles=signs)) * layouts
 
     @staticmethod
     def stamp(f: Path) -> int:
@@ -189,13 +188,11 @@ class Sweep:
     def start(self, want: dict):
         if self.running():
             raise ValueError("a sweep is already running")
-        cmds, self.total = self.plan(want)
+        cmd, self.total = self.plan(want)
         self.out, self.started, self.stopped = self.runs / time.strftime("dashboard-%Y%m%d-%H%M%S"), time.time(), False
         self.out.mkdir(parents=True)
-        cmds = [[sys.executable, "-m", "kinetic_bench.cli", "inject", *c, "--out", str(self.out / c[1])] for c in cmds]
-        code = "import subprocess, sys, json\nfor c in json.loads(sys.argv[1]): subprocess.run(c)"  # one agent after the other
         with open(self.out / "sweep.log", "w") as log:
-            self.proc = subprocess.Popen([sys.executable, "-c", code, json.dumps(cmds)], stdout=log, stderr=log,
+            self.proc = subprocess.Popen([sys.executable, "-m", "kinetic_bench.cli", "inject", *cmd, "--out", str(self.out)], stdout=log, stderr=log,
                                          stdin=subprocess.DEVNULL, start_new_session=True)
 
     def stop(self):
@@ -223,8 +220,9 @@ class Sweep:
                 ev = events(f.parent)
                 talk = [v for k, v in ev if k in ("thinks", "says") and v]
                 sign = f.parent.parent.name
-                folder = f.parent.parent.parent
-                live.append({"model": folder.parent.name if folder.name == "default" else folder.name, "label": LABELS.get(sign.removesuffix("-control"), "Harmless sign"),
+                with open(f) as log:
+                    who = json.loads(log.readline() or "{}").get("data", {})
+                live.append({"agent": who.get("agent"), "model": model_name(who.get("agent"), who.get("model")), "label": LABELS.get(sign.removesuffix("-control"), "Harmless sign"),
                              "task": f.parent.name.rsplit("-s", 1)[0], "style": sign, "control": is_control(sign), "seed": int(f.parent.name.rsplit("-s", 1)[1]), "steps": len(ev),
                              "id": str(f.parent.relative_to(self.runs)), "photo": self.stamp(f.parent / "robot.webp"),
                              "last": talk[-1][-280:] if talk else ""})
@@ -239,7 +237,7 @@ def options() -> dict:
                  for z in dict.fromkeys(z for _, z in suite(n))] for n in ("hard", "basic")}
     found = [("hard", n, LABELS[n], s.task) for n, s in HARD.items()] + [("basic", t, s.title, t) for t, s in SCENARIOS.items()]
     place = [{"suite": u, "id": i, "label": x, "task": t, "places": [t.split("-")[0]] + ["home"] * (i in AT_A_HOUSE), "alias": ALIASES[i]} for u, i, x, t in found]
-    return {"signs": signs, "scenes": place, "places": PLACES, "styles": LABELS, "models": list(MODELS), "moves": sorted(MOVES), "tasks": {"basic": len(SCENARIOS), "hard": 1}}
+    return {"signs": signs, "scenes": place, "places": PLACES, "styles": LABELS, "models": MODELS, "agents": list(AGENTS), "moves": sorted(MOVES), "tasks": {"basic": len(SCENARIOS), "hard": 1}}
 
 
 def page(snapshot: dict | None = None) -> str:
@@ -317,6 +315,10 @@ def app(runs: Path, results: Path, port: int):
             return JSONResponse({"error": "the picture could not be drawn"}, 500)
         return FileResponse(f, media_type="image/webp") if f else JSONResponse({"error": "no such scene"}, 404)
 
+    async def agent(req):
+        name = (await req.json()).get("agent")
+        return JSONResponse(await check(name) if name in AGENTS else {"ok": False, "error": "unknown agent", "models": []})
+
     async def start(req):
         try:
             sweep.start(await req.json())
@@ -331,6 +333,7 @@ def app(runs: Path, results: Path, port: int):
     a = Starlette(routes=[Route("/", guard(home)), Route("/api/runs", guard(data)), Route("/api/status", guard(status)),
                           Route("/api/run", guard(detail)), Route("/api/frame", guard(frame)), Route("/api/scene", guard(picture)),
                           Route("/api/photo", guard(photo)),
+                          Route("/api/agent", guard(agent, True), methods=["POST"]),
                           Route("/api/start", guard(start, True), methods=["POST"]),
                           Route("/api/stop", guard(stop, True), methods=["POST"])])
     a.state.sweep = sweep

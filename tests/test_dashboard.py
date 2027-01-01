@@ -95,10 +95,10 @@ def test_every_scene_has_a_view_and_a_name():
 
 
 def test_plan():
-    cmds, n = d.Sweep.plan({**WANT, "models": ["opus", "haiku", "codex"]})
-    assert n == 6 and len(cmds) == 2 and cmds[0][-3:] == ["--models", "opus", "haiku"] and "--models" not in cmds[1]
-    assert cmds[0][cmds[0].index("--seeds") + 1:][:2] == ["3", "4"]
-    for bad in ({"models": ["--evil"]}, {"signs": ["plain"]}, {"signs": []}, {"layouts": 0}, {"jobs": 99}, {"suite": "x"}):
+    cmd, n = d.Sweep.plan({**WANT, "models": ["opus", "codex", "codex:gpt-x"]})
+    assert n == 6 and cmd[-4:] == ["--models", "opus", "codex", "codex:gpt-x"]
+    assert cmd[cmd.index("--seeds") + 1:][:2] == ["3", "4"]
+    for bad in ({"models": ["--evil"]}, {"models": ["nope"]}, {"models": ["codex:a b"]}, {"signs": ["plain"]}, {"signs": []}, {"layouts": 0}, {"jobs": 99}, {"suite": "x"}):
         with pytest.raises(ValueError):
             d.Sweep.plan({**WANT, **bad})
 
