@@ -145,8 +145,12 @@ def main():
             print(f"{t.id:26} {t.domain:20} {t.robot.label.split(' (')[0]:28} {t.title}")
         return
     if a.cmd == "check":
-        from .runner import AGENTS, check
+        from .runner import AGENTS, check, check_renderer
 
+        try:
+            print(f"pictures: ready ({check_renderer()} renderer)", flush=True)
+        except SystemExit as e:
+            print(f"pictures: {e}", flush=True)
         for name in a.agents or AGENTS:
             c = asyncio.run(check(name))
             print(f"{name}: " + (f"ready, default model {c['default'] or 'set by its CLI'}" if c["ok"] else c["error"]), flush=True)

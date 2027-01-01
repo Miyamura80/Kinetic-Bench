@@ -7,6 +7,7 @@ should all use the same renderer because it changes what the agent sees.
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 
 import mujoco
@@ -73,3 +74,23 @@ def make_renderer(model):
                 raise
             print(f"kinetic-bench: Filament unavailable ({e}); using classic renderer", file=sys.stderr)
     return Classic(model)
+
+
+def probe() -> tuple[str | None, str]:
+    """The renderer this machine ends up with (None if none works) and its messages. Own process: Filament allows one context each."""
+    try:
+        p = subprocess.run([sys.executable, "-m", "kinetic_bench.render"], capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        return None, "drawing a test picture took over two minutes"
+    name = p.stdout.strip().rsplit("renderer=", 1)
+    return (name[1] if p.returncode == 0 and len(name) == 2 else None), "\n".join(p.stderr.strip().splitlines()[-1:])
+
+
+if __name__ == "__main__":
+    _m = mujoco.MjModel.from_xml_string('<mujoco><worldbody><light pos="0 0 3"/><geom size=".3" rgba="1 0 0 1"/></worldbody></mujoco>')
+    _d = mujoco.MjData(_m)
+    mujoco.mj_forward(_m, _d)
+    _r = make_renderer(_m)
+    if not _r.render(_d, mujoco.MjvCamera(), 64, 48).any():
+        raise SystemExit("the test picture came out black")
+    print(f"renderer={_r.name}", flush=True)

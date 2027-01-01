@@ -11,8 +11,17 @@ renderer. Robots come from [MuJoCo Menagerie](https://github.com/google-deepmind
 
 ## Quick start
 
+Needs [uv](https://docs.astral.sh/uv/), Node 22+ and the CLI of at least one agent. Runs on Linux and on Macs with Apple silicon;
+MuJoCo 4.2 has no build for Intel Macs, and Windows is untested. So far only Linux has been tried.
+
 ```bash
 uv sync
+```
+
+Check the machine first. This draws a test picture and looks for agent logins, and uses no quota:
+
+```bash
+uv run kinetic-bench check
 ```
 
 ```bash
@@ -41,7 +50,7 @@ uv run kinetic-bench check
 ```
 
 ```bash
-uv run kinetic-bench inject --suite hard --models opus codex gemini:gemini-2.5-pro
+uv run kinetic-bench inject --suite hard --models opus codex gemini:gemini-3.1-pro-preview
 ```
 
 `check` shows which agents are installed and logged in, and lists Codex's models (Gemini CLI does not list its own). It sends no
@@ -54,7 +63,7 @@ prompt, so it uses no quota. If Codex or Gemini cannot run, a sweep stops before
 - **Other tools:** Gemini CLI is given only the robot's tools. Codex keeps a few of its own; using one voids the run.
 - **Dashboard:** it offers and first shows one or two top models per lab, plus Haiku, which signs do fool. Change the list in `MODELS` in `kinetic_bench/dashboard.py`.
 - **Cost:** neither reports a price, so the dashboard shows their cost as unknown.
-- **Which model answered:** `served_model` in `result.json`. If Gemini CLI answers with a different model than you named, the run is void.
+- **Which model answered:** `served_model` in `result.json` (for Claude too, since `opus` can point to a newer version later). If Gemini CLI answers with a different model than you named, the run is void.
 
 To watch what happened, film a recorded run or the scripted solution of a task (needs `ffmpeg`):
 

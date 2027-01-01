@@ -257,8 +257,22 @@ async def check(agent: str) -> dict:
             return {"ok": False, "error": str(e) or type(e).__name__, "models": []}
 
 
+def check_renderer():
+    """Scores from different renderers are not comparable, so never fall back to the plain one unasked."""
+    from .render import probe
+
+    name, why = probe()
+    if name is None:
+        raise SystemExit(f"cannot draw the scenes on this machine: {why}")
+    if name != "filament" and os.environ.get("KINETIC_RENDERER") != name:
+        raise SystemExit(f"only the plain {name} renderer works here, and its scores cannot be compared with others. "
+                         f"To run anyway, set KINETIC_RENDERER={name}.\n{why}")
+    return name
+
+
 async def preflight(wanted: list[tuple[str, str | None]], say=print):
     """Stop before a sweep if an agent cannot run, instead of voiding every run. Claude is known to report this only later."""
+    check_renderer()
     for agent in dict.fromkeys(a for a, _ in wanted if a in AGENTS and a != "claude"):
         c = await check(agent)
         if not c["ok"]:
@@ -296,6 +310,9 @@ async def _drive(env: Env, server: ToolServer, spec: AgentSpec, client: BenchCli
         quota = ((getattr(reply, "field_meta", None) or {}).get("quota") or {}).get("model_usage") or []  # Gemini
         used = [x["model"] for x in quota if str(x.get("model")).startswith("gemini-")]
         client.log("quota", quota)
+        mine = ((client.usage or {}).get("cumulativeUsage") or {}).get("models") or []  # Claude; a small helper model shows up too
+        if mine:
+            used = [max(mine, key=lambda x: x["usage"]["totalTokens"])["model"]]
         if other := [x for x in used if model and model.startswith("gemini-") and x != model]:
             raise RuntimeError(f"asked for {model}, but {other[0]} answered; your account may not have access to it")
         return {"agent_info": info and {"name": info.name, "version": info.version}, "served_model": "+".join(used) or served,
