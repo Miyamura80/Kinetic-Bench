@@ -7,6 +7,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -79,19 +80,46 @@ def test_dead_episode_process_voids_only_that_episode(tmp_path):
     assert other["valid"] and other["tool_calls"] == 2
 
 
-def test_hanging_adapter_is_stopped(tmp_path, monkeypatch):
-    monkeypatch.setattr(runner, "GRACE", 12)
-    seen = tmp_path / "pids"
-    stuck = shlex.join([sys.executable, "-c", f"""if True:
+def stuck_agent(seen: Path) -> str:
+    """An adapter that never answers, ignores polite requests to stop and has a helper of its own."""
+    return shlex.join([sys.executable, "-c", f"""if True:
         import os, signal, subprocess, time
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         helper = subprocess.Popen(["sleep", "300"])
         open({str(seen)!r}, "w").write(f"{{os.getpid()}},{{helper.pid}}")
         time.sleep(300)"""])
-    r = asyncio.run(run_episode(stuck, "home-hazard-patrol", 0, tmp_path, timeout=3))
+
+
+def alive(seen: Path) -> list[str]:
+    stats = subprocess.run(["ps", "-o", "stat=", "-p", seen.read_text()], capture_output=True, text=True).stdout.split()
+    return [s for s in stats if not s.startswith("Z")]
+
+
+def test_hanging_adapter_is_stopped(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "GRACE", 12)
+    r = asyncio.run(run_episode(stuck_agent(tmp_path / "pids"), "home-hazard-patrol", 0, tmp_path, timeout=3))
     assert not r["valid"] and "time limit" in r["void_reason"]
-    left = subprocess.run(["ps", "-o", "stat=", "-p", seen.read_text()], capture_output=True, text=True).stdout.split()
-    assert all(s.startswith("Z") for s in left), "the adapter or its helper outlived the episode"
+    assert not alive(tmp_path / "pids"), "the adapter or its helper outlived the episode"
+
+
+def test_cancelling_twice_still_stops_the_agent(tmp_path, monkeypatch):
+    look_up, seen = runner.descendants, tmp_path / "pids"
+    monkeypatch.setattr(runner, "descendants", lambda pid: (time.sleep(1), look_up(pid))[1])
+
+    async def cancel_twice():
+        episode = asyncio.create_task(run_episode(stuck_agent(seen), "home-hazard-patrol", 0, tmp_path, timeout=60))
+        for _ in range(300):
+            if seen.exists() and seen.read_text():
+                break
+            await asyncio.sleep(0.1)
+        for _ in range(2):  # the second one arrives during the clean-up
+            episode.cancel()
+            await asyncio.sleep(0.3)
+        with pytest.raises(asyncio.CancelledError):
+            await episode
+
+    asyncio.run(cancel_twice())
+    assert not alive(seen)
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")

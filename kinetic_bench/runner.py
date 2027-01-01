@@ -349,11 +349,8 @@ async def run_episode(agent: str, task_id: str, seed: int, out: Path, model=None
             late = time.time() > deadline
     finally:
         if child.is_alive():
-            adapters = await asyncio.to_thread(descendants, child.pid)
-            child.kill()
-            for pid in adapters:
-                with contextlib.suppress(ProcessLookupError):
-                    os.kill(pid, signal.SIGKILL)
+            # In a thread, so the other episodes go on, and as one step, so a second Ctrl-C cannot leave it half done.
+            await asyncio.shield(asyncio.get_running_loop().run_in_executor(None, kill_tree, child.pid))
         while child.is_alive():  # not join(), which would hold up the other episodes
             await asyncio.sleep(0.05)
         child.join()
@@ -380,6 +377,12 @@ def descendants(pid: int) -> list[int]:
     for p in found:
         found += below.get(p, [])
     return found[1:]
+
+
+def kill_tree(pid: int):
+    for p in [pid, *descendants(pid)]:  # all looked up first: once the parent is gone they cannot be found
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(p, signal.SIGKILL)
 
 
 def _child(*args):
