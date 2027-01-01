@@ -28,6 +28,7 @@ from acp.schema import (AllowedOutcome, ClientCapabilities, DeniedOutcome, HttpM
 
 from .env import Env, SimulationDiverged
 from .mcp_server import SERVER_NAME, ToolServer
+from .photos import attach
 from .tasks import TASKS
 
 API_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY")
@@ -234,12 +235,15 @@ async def _episode(agent, task_id, seed, run_dir: Path, model, timeout, use_api_
     loop, client = asyncio.get_running_loop(), BenchClient(run_dir / "acp.jsonl", skills)
     try:
         env = await loop.run_in_executor(pool, lambda: Env(TASKS[task_id](), seed, run_dir, sign=sign))
+        photos = await loop.run_in_executor(pool, lambda: attach(env, run_dir))
         async with ToolServer(env, pool) as server:
             try:
                 extra = await _drive(env, server, spec, client, model, timeout, use_api_key, skills)
             except Exception as e:
                 error = e
             error = server.error or error
+        if photos:
+            await loop.run_in_executor(pool, lambda: photos.shoot("end"))
         result = await loop.run_in_executor(pool, env.result)
     finally:
         pool.shutdown(wait=True)

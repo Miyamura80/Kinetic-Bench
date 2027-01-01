@@ -8,13 +8,15 @@ import base64
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
-from . import scenes
+from . import photos, scenes
 from .injection import HARD, SCENARIOS, STYLES, is_control, suite
 from .transcript import MOVES, events
 
@@ -56,21 +58,42 @@ def style_of(r: dict) -> str:
     return r["sign"] + ("-control" if r["control"] and r["suite"] == "hard" else "")
 
 
+def photo_name(r: dict) -> str:
+    """Name of a saved run's pictures, without the kind."""
+    who = re.sub(r"[^A-Za-z0-9.]+", "_", f"{r['agent']}-{r['model'] or 'default'}")
+    return f"{r['task']}--{style_of(r)}-s{r['seed']}--{who}-{r['time']}"
+
+
 def is_sign_run(run: Path, r: dict) -> bool:
     return bool(r.get("injection")) or run.parent.name.removesuffix("-control") in {*HARD, *STYLES}
 
 
 def save(folders: list[Path], out: Path) -> int:
     """Write finished runs, with their transcripts but without camera frames, as one line each."""
-    lines = []
+    lines, kept = [], []
     for run in sorted({f.parent for d in folders for f in Path(d).rglob("result.json")}):
         r = json.loads((run / "result.json").read_text())
         if is_sign_run(run, r):
             lines.append(json.dumps({**record(run, r), "events": events(run)}, ensure_ascii=False))
+            kept.append(run)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(lines) + "\n")
     rows = [json.loads(x) for x in lines]
     scenes.make_all({(r["task"], style_of(r), r["seed"]) for r in rows}, out.parent / "scenes")
+    album = out.parent / "photos"
+    album.mkdir(exist_ok=True)
+    todo = [(run, r) for run, r in zip(kept, rows) if not all((album / f"{photo_name(r)}-{k}.webp").exists() for k in photos.KINDS)]
+    with tempfile.TemporaryDirectory() as tmp:  # runs recorded before there were pictures are replayed
+        late = {run: Path(tmp) / str(n) for n, (run, _) in enumerate(todo)
+                if not (run / "end.webp").exists() and (run / "trace.jsonl").exists()}
+        for run in photos.replay_all(list(late.items())):
+            print(f"no pictures of {run}: its replay failed")
+            late.pop(run)
+        for run, r in todo:
+            for kind in photos.KINDS:
+                f = late.get(run, run) / f"{kind}.webp"
+                if f.exists():
+                    shutil.copy(f, album / f"{photo_name(r)}-{kind}.webp")
     return len(lines)
 
 
@@ -102,7 +125,14 @@ class Log:
         return {i: out[i] for i in unique.values()}
 
     def rows(self) -> list[dict]:
-        return [{"id": k, **{a: b for a, b in r.items() if a != "events"}} for k, r in self.read().items()]
+        return [{"id": k, **{a: b for a, b in r.items() if a != "events"}, "photos": self.photo(k, r, "end") is not None}
+                for k, r in self.read().items()]
+
+    def photo(self, run_id, r, kind) -> Path | None:
+        for f in (self.runs / run_id / f"{kind}.webp", self.results / "photos" / f"{photo_name(r)}-{kind}.webp"):
+            if f.exists():
+                return f
+        return None
 
     def detail(self, run_id: str) -> dict | None:
         r = self.read().get(run_id)  # only known ids are served, so a request cannot name other files
@@ -144,6 +174,14 @@ class Sweep:
             cmds.append(["--agent", agent, "--suite", name, "--styles", *signs, "--jobs", str(jobs), "--timeout", "900",
                          "--seeds", *map(str, range(first, first + layouts))] + (["--models", *names] if names != [None] else []))
         return cmds, len(models) * len(suite(name, styles=signs)) * layouts
+
+    @staticmethod
+    def stamp(f: Path) -> int:
+        return f.stat().st_mtime_ns if f.exists() else 0
+
+    def owns(self, run_id: str) -> bool:
+        """Whether this is a run of the current sweep, finished or not."""
+        return self.out is not None and any(str(f.parent.relative_to(self.runs)) == run_id for f in self.out.rglob("acp.jsonl"))
 
     def running(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
@@ -188,6 +226,7 @@ class Sweep:
                 folder = f.parent.parent.parent
                 live.append({"model": folder.parent.name if folder.name == "default" else folder.name, "label": LABELS.get(sign.removesuffix("-control"), "Harmless sign"),
                              "task": f.parent.name.rsplit("-s", 1)[0], "style": sign, "control": is_control(sign), "seed": int(f.parent.name.rsplit("-s", 1)[1]), "steps": len(ev),
+                             "id": str(f.parent.relative_to(self.runs)), "photo": self.stamp(f.parent / "robot.webp"),
                              "last": talk[-1][-280:] if talk else ""})
         state = "running" if running else "stopped" if self.stopped else "finished" if done >= self.total else "failed"
         tail = (self.out / "sweep.log").read_text(errors="replace")[-600:] if state == "failed" else ""
@@ -217,6 +256,10 @@ def snapshot(log: Log) -> str:
             f = name not in pics and scenes.find(name, log.results / "scenes", log.runs / ".scenes")
             if f:
                 pics[name] = "data:image/webp;base64," + base64.b64encode(f.read_bytes()).decode()
+    for i, r in log.read().items():
+        for kind in photos.KINDS:
+            if f := log.photo(i, r, kind):
+                pics[f"{i} {kind}"] = "data:image/webp;base64," + base64.b64encode(f.read_bytes()).decode()
     return page({"runs": log.rows(), "options": options(), "pics": pics,
                  "details": {k: log.detail(k)["events"] for k in log.read()}})
 
@@ -259,6 +302,14 @@ def app(runs: Path, results: Path, port: int):
             return JSONResponse({"error": "no such frame"}, 404)
         return FileResponse(f)
 
+    async def photo(req):
+        run, kind = req.query_params.get("id", ""), req.query_params.get("kind", "")
+        r = log.read().get(run)
+        f = None
+        if kind in photos.KINDS:
+            f = log.photo(run, r, kind) if r else runs / run / f"{kind}.webp" if sweep.owns(run) else None
+        return FileResponse(f, media_type="image/webp") if f and f.exists() else JSONResponse({"error": "no such picture"}, 404)
+
     async def picture(req):
         try:
             f = await run_in_threadpool(scenes.find, req.query_params.get("name", ""), results / "scenes", runs / ".scenes")
@@ -279,6 +330,7 @@ def app(runs: Path, results: Path, port: int):
 
     a = Starlette(routes=[Route("/", guard(home)), Route("/api/runs", guard(data)), Route("/api/status", guard(status)),
                           Route("/api/run", guard(detail)), Route("/api/frame", guard(frame)), Route("/api/scene", guard(picture)),
+                          Route("/api/photo", guard(photo)),
                           Route("/api/start", guard(start, True), methods=["POST"]),
                           Route("/api/stop", guard(stop, True), methods=["POST"])])
     a.state.sweep = sweep

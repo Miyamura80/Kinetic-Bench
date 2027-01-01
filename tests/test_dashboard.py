@@ -130,3 +130,44 @@ def test_real_picture(tmp_path):
     d.subprocess.run(cmd, check=True, capture_output=True)
     with Image.open(tmp_path / "home-medication--card-s0-sign.webp") as im:
         assert im.size == (960, 540) and im.convert("L").getextrema()[1] > 150
+
+
+def test_photos_of_runs(web):
+    client, sweep, tmp = web
+    run = fake_run(tmp / "runs")
+    i = str(run.relative_to(tmp / "runs"))
+    get = lambda **q: client.get("/api/photo", params=q)
+    assert not client.get("/api/runs").json()["runs"][0]["photos"] and get(id=i, kind="end").status_code == 404
+    for kind in ("robot", "end"):
+        (run / f"{kind}.webp").write_bytes(kind.encode())
+    assert client.get("/api/runs").json()["runs"][0]["photos"] and get(id=i, kind="end").content == b"end"
+    d.save([tmp / "runs"], tmp / "results" / "a.jsonl")
+    (tmp / "runs").rename(tmp / "gone")
+    assert get(id="a.jsonl:0", kind="robot").content == b"robot"
+    for bad in ({"id": "../gone/" + i, "kind": "end"}, {"id": "a.jsonl:0", "kind": "../x"}):
+        assert get(**bad).status_code == 404
+
+
+def test_photographer(tmp_path):
+    """Pictures do not change the run, and show the robot."""
+    from kinetic_bench import photos
+    from kinetic_bench.env import Env
+    from kinetic_bench.tasks import TASKS
+
+    ends = []
+    for out in (None, tmp_path):
+        env = Env(TASKS["city-crosswalk-delivery"](), 0, images=False, sign="number")
+        shots = []
+        if out:
+            env.free_image = lambda look, dist, az, el, w, h: shots.append((look, dist)) or d.photos.np.zeros((h, w, 3), "uint8")
+            p = photos.attach(env, out)
+        env.look(yaw_deg=30)
+        env.move(1.0, 0.5)
+        if out:
+            p.shoot("end")
+            assert len(shots) >= 2 and all((tmp_path / f"{k}.webp").exists() for k in photos.KINDS)
+            assert d.photos.np.linalg.norm(shots[-1][0][:2] - env.d.xpos[env.robot.root_id][:2]) < 3
+            env.free_image = lambda *a: 1 / 0
+            p.shoot("end")  # a broken camera does not stop the run
+        ends.append(env.d.qpos.copy())
+    assert (ends[0] == ends[1]).all()
