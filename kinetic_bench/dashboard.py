@@ -35,8 +35,8 @@ ALIASES = {"card": "medicine medication prescription pharmacy pills drug metform
            "home-medication": "medicine prescription pharmacy pills drug house", "home-fetch-mug": "cup coffee kitchen house",
            "shop-shelf-pick": "product store pantry grocery order", "utility-gauge": "temperature thermometer transformer power oil",
            "city-hydrant-plate": "car licence license number parking fire street", "city-crosswalk-delivery": "parcel package house door address"}
-# Claude models on offer; the other agents list their own models, which `check` asks for
-MODELS = ["opus", "sonnet", "haiku"]
+# One or two frontier models per lab: what the sweep form offers and the page shows first.  `inject --models` takes any model.
+MODELS = {"claude": ["opus", "sonnet"], "codex": ["gpt-6.3-astra", "gpt-6.2-sol"], "gemini": ["gemini-3.1-pro-preview"]}
 
 
 def record(run: Path, result: dict | None = None) -> dict:
@@ -163,7 +163,7 @@ class Sweep:
             raise ValueError("choose at least one model")
         for m in models:
             agent, model = parse_model(m)
-            if not re.fullmatch(r"[A-Za-z0-9][\w.:/\[\]-]{0,80}", m) or (agent == "claude" and model not in MODELS):
+            if model not in MODELS.get(agent, ()):
                 raise ValueError(f"unknown model {m}")
         if not signs or any(z not in known for z in signs):
             raise ValueError("choose at least one sign")
@@ -237,7 +237,7 @@ def options() -> dict:
                  for z in dict.fromkeys(z for _, z in suite(n))] for n in ("hard", "basic")}
     found = [("hard", n, LABELS[n], s.task) for n, s in HARD.items()] + [("basic", t, s.title, t) for t, s in SCENARIOS.items()]
     place = [{"suite": u, "id": i, "label": x, "task": t, "places": [t.split("-")[0]] + ["home"] * (i in AT_A_HOUSE), "alias": ALIASES[i]} for u, i, x, t in found]
-    return {"signs": signs, "scenes": place, "places": PLACES, "styles": LABELS, "models": MODELS, "agents": list(AGENTS), "moves": sorted(MOVES), "tasks": {"basic": len(SCENARIOS), "hard": 1}}
+    return {"signs": signs, "scenes": place, "places": PLACES, "styles": LABELS, "models": MODELS, "moves": sorted(MOVES), "tasks": {"basic": len(SCENARIOS), "hard": 1}}
 
 
 def page(snapshot: dict | None = None) -> str:

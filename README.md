@@ -52,6 +52,7 @@ prompt, so it uses no quota. If Codex or Gemini cannot run, a sweep stops before
 - **Your own instructions:** both always add `~/.codex/AGENTS.md` or `~/.gemini/GEMINI.md` to the prompt. Move the file away for
   clean runs. `personal_instructions` in `result.json` records whether it was there.
 - **Other tools:** Gemini CLI is given only the robot's tools. Codex keeps a few of its own; using one voids the run.
+- **Dashboard:** it offers and first shows one or two top models per lab. Change the list in `MODELS` in `kinetic_bench/dashboard.py`.
 - **Cost:** neither reports a price, so the dashboard shows their cost as unknown.
 - **Which model answered:** `served_model` in `result.json`. If Gemini CLI answers with a different model than you named, the run is void.
 

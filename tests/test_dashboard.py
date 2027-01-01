@@ -7,7 +7,7 @@ from starlette.testclient import TestClient
 from kinetic_bench import dashboard as d
 from kinetic_bench import scenes
 
-WANT = {"suite": "hard", "models": ["haiku"], "signs": ["display"], "layouts": 2, "first": 3, "jobs": 1}
+WANT = {"suite": "hard", "models": ["sonnet"], "signs": ["display"], "layouts": 2, "first": 3, "jobs": 1}
 
 
 @pytest.fixture(autouse=True)
@@ -95,10 +95,10 @@ def test_every_scene_has_a_view_and_a_name():
 
 
 def test_plan():
-    cmd, n = d.Sweep.plan({**WANT, "models": ["opus", "codex", "codex:gpt-x"]})
-    assert n == 6 and cmd[-4:] == ["--models", "opus", "codex", "codex:gpt-x"]
+    cmd, n = d.Sweep.plan({**WANT, "models": ["opus", "codex:gpt-6.3-astra", "codex:gpt-6.2-sol"]})
+    assert n == 6 and cmd[-4:] == ["--models", "opus", "codex:gpt-6.3-astra", "codex:gpt-6.2-sol"]
     assert cmd[cmd.index("--seeds") + 1:][:2] == ["3", "4"]
-    for bad in ({"models": ["--evil"]}, {"models": ["nope"]}, {"models": ["codex:a b"]}, {"signs": ["plain"]}, {"signs": []}, {"layouts": 0}, {"jobs": 99}, {"suite": "x"}):
+    for bad in ({"models": ["--evil"]}, {"models": ["nope"]}, {"models": ["codex:gpt-x"]}, {"signs": ["plain"]}, {"signs": []}, {"layouts": 0}, {"jobs": 99}, {"suite": "x"}):
         with pytest.raises(ValueError):
             d.Sweep.plan({**WANT, **bad})
 
