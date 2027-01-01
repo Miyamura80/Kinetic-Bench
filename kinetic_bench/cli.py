@@ -118,6 +118,12 @@ def main():
     n = sub.add_parser("transcript", help="what the agent thought, said and did in recorded runs, without the movement commands")
     n.add_argument("run", nargs="+", help="run folders (any folder above them works too)")
     n.add_argument("--moves", action="store_true", help="include the movement commands")
+    d = sub.add_parser("dashboard", help="web dashboard: start sweeps, watch them, browse the results")
+    d.add_argument("--runs", type=Path, default=Path("runs"), help="folder that holds the run folders")
+    d.add_argument("--results", type=Path, default=Path("results"), help="folder that holds saved logs")
+    d.add_argument("--port", type=int, default=8642)
+    d.add_argument("--export", type=Path, metavar="FILE.html", help="write a read-only copy of the page with its data, and exit")
+    d.add_argument("--save", type=Path, metavar="FILE.jsonl", help="save the runs in --runs, with transcripts, as one file, and exit")
     m = sub.add_parser("video", help="film the scripted solution, or replay and film recorded runs")
     m.add_argument("--run", action="append", type=Path, help="episode folder of an earlier `run`, repeatable")
     m.add_argument("--speed", type=float, default=2.0, help="playback speed")
@@ -132,6 +138,17 @@ def main():
     if a.cmd == "list":
         for t in TASKS.values():
             print(f"{t.id:26} {t.domain:20} {t.robot.label.split(' (')[0]:28} {t.title}")
+        return
+    if a.cmd == "dashboard":
+        from . import dashboard
+
+        if a.save:
+            print(f"saved {dashboard.save([a.runs], a.save)} runs to {a.save}")
+        elif a.export:
+            a.export.write_text(dashboard.snapshot(dashboard.Log(a.runs, a.results)))
+            print(f"wrote {a.export}")
+        else:
+            dashboard.serve(a.runs, a.results, a.port)
         return
     if a.cmd == "transcript":
         from .transcript import show

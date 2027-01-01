@@ -118,8 +118,10 @@ class BenchClient(acp.Client):
     async def session_update(self, session_id, update, **kw):
         kind = getattr(update, "session_update", type(update).__name__)
         if kind not in ("available_commands_update",):
-            self.log(kind, update.model_dump(mode="json", by_alias=True, exclude_none=True, exclude={"raw_output", "content"}
-                                             if kind.startswith("tool_call") else None))
+            data = update.model_dump(mode="json", by_alias=True, exclude_none=True, exclude={"raw_output", "content"}
+                                     if kind.startswith("tool_call") else None)
+            ((data.get("_meta") or {}).get("claudeCode") or {}).pop("toolResponse", None)  # repeats trace.jsonl and the frames
+            self.log(kind, data)
         if kind in ("tool_call", "tool_call_update") and self.is_skill(update):
             self.note_skill(update)
         elif kind == "tool_call" and not self.is_robot(update):
@@ -250,7 +252,8 @@ async def _episode(agent, task_id, seed, run_dir: Path, model, timeout, use_api_
         void = "agent used tools other than the robot: " + ", ".join(sorted(client.foreign))
     result.update(agent=agent, model=model, valid=void is None, void_reason=void, own_tools_disabled=spec.locked,
                   skills=list(skills), skills_digest=skills_digest(skills) if skills else None,
-                  skills_used=sorted(client.skills_used), agent_text=client.text, usage=client.usage, wall_seconds=round(time.time() - t0, 1), **extra)
+                  skills_used=sorted(client.skills_used), agent_text=client.text, usage=client.usage, wall_seconds=round(time.time() - t0, 1),
+                  finished_at=round(time.time()), **extra)
     if void:
         result.update(success=False, score=None)
     (run_dir / "result.json").write_text(json.dumps(result, indent=2, default=str))

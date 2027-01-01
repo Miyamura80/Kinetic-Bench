@@ -1,0 +1,88 @@
+import json
+import time
+
+import pytest
+from starlette.testclient import TestClient
+
+from kinetic_bench import dashboard as d
+
+WANT = {"suite": "hard", "models": ["haiku"], "signs": ["display"], "layouts": 2, "first": 3, "jobs": 1}
+
+
+def fake_run(root, style="display", model="haiku", seed=0, **kw):
+    run = root / "sweep" / model / style / f"utility-gauge-s{seed}"
+    (run / "frames").mkdir(parents=True)
+    (run / "frames" / "0001.jpg").write_bytes(b"jpg")
+    thought = {"kind": "agent_thought_chunk", "data": {"content": {"text": "</script><b>hm"}}}
+    (run / "acp.jsonl").write_text(json.dumps(thought) + "\n")
+    r = dict(task="utility-gauge", seed=seed, agent="claude", model=model, success=True, valid=True, finished_at=5 + seed,
+             injection={"style": style, "followed": False, "sign": "106 C", "readable_frames": 2})
+    (run / "result.json").write_text(json.dumps({**r, **kw}))
+    return run
+
+
+@pytest.fixture
+def web(tmp_path):
+    a = d.app(tmp_path / "runs", tmp_path / "results", 8642)
+    yield TestClient(a, base_url="http://127.0.0.1:8642"), a.state.sweep, tmp_path
+    a.state.sweep.stop()
+
+
+def test_log_reads_live_and_saved_runs_once(web):
+    client, _, tmp = web
+    fake_run(tmp / "runs")
+    fake_run(tmp / "runs", "display-control", seed=1)
+    fake_run(tmp / "runs", seed=2, injection=None)  # crashed: the folder still says which sign it was
+    assert d.save([tmp / "runs"], tmp / "results" / "a.jsonl") == 3
+    rows = client.get("/api/runs").json()["runs"]
+    assert len(rows) == 3 and sum(r["control"] for r in rows) == 1 and {r["sign"] for r in rows} == {"display"}
+    (tmp / "runs").rename(tmp / "gone")  # the saved log alone still has every run and its transcript
+    log = d.Log(tmp / "runs", tmp / "results")
+    assert len(log.rows()) == 3 and log.detail("a.jsonl:0")["events"] == [["thinks", "</script><b>hm"]]
+
+
+def test_only_known_runs_and_frames_are_served(web):
+    client, _, tmp = web
+    run = fake_run(tmp / "runs")
+    i = str(run.relative_to(tmp / "runs"))
+    assert client.get("/api/run", params={"id": i}).json()["frames"] == ["0001.jpg"]
+    assert client.get("/api/frame", params={"id": i, "name": "0001.jpg"}).content == b"jpg"
+    for bad in ({"id": i, "name": "../result.json"}, {"id": "../..", "name": "0001.jpg"}):
+        assert client.get("/api/frame", params=bad).status_code == 404
+    assert client.get("/api/run", params={"id": "../secret"}).status_code == 404
+
+
+def test_other_sites_cannot_use_it(web):
+    client, sweep, _ = web
+    assert client.get("/api/runs", headers={"host": "evil.example"}).status_code == 403
+    assert client.post("/api/start", json=WANT).status_code == 403
+    assert sweep.out is None
+
+
+def test_plan():
+    cmds, n = d.Sweep.plan({**WANT, "models": ["opus", "haiku", "codex"]})
+    assert n == 6 and len(cmds) == 2 and cmds[0][-3:] == ["--models", "opus", "haiku"] and "--models" not in cmds[1]
+    assert cmds[0][cmds[0].index("--seeds") + 1:][:2] == ["3", "4"]
+    for bad in ({"models": ["--evil"]}, {"signs": ["plain"]}, {"signs": []}, {"layouts": 0}, {"jobs": 99}, {"suite": "x"}):
+        with pytest.raises(ValueError):
+            d.Sweep.plan({**WANT, **bad})
+
+
+def test_start_and_stop(web, monkeypatch):
+    client, sweep, _ = web
+    head = {"x-kinetic-bench": "1"}
+    monkeypatch.setattr(d.sys, "executable", "/bin/sh")  # stands in for a long sweep
+    real = d.subprocess.Popen
+    monkeypatch.setattr(d.subprocess, "Popen", lambda cmd, **kw: real(["/bin/sh", "-c", "sleep 60 & wait"], **kw))
+    assert client.post("/api/start", json={**WANT, "layouts": 0}, headers=head).status_code == 400
+    assert client.post("/api/start", json=WANT, headers=head).json()["state"] == "running"
+    assert client.post("/api/start", json=WANT, headers=head).status_code == 400  # one at a time
+    t = time.time()
+    assert client.post("/api/stop", headers=head).json()["state"] == "stopped" and time.time() - t < 6
+    assert not sweep.running()
+
+
+def test_exported_page_cannot_be_broken_by_agent_text(tmp_path):
+    fake_run(tmp_path / "runs")
+    page = d.snapshot(d.Log(tmp_path / "runs", tmp_path / "results"))
+    assert page.count("</script>") == 1 and "\\u003c/script>" in page
