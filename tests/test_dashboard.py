@@ -1,4 +1,6 @@
 import json
+import shutil
+import subprocess
 import time
 
 import pytest
@@ -171,3 +173,10 @@ def test_photographer(tmp_path):
             p.shoot("end")  # a broken camera does not stop the run
         ends.append(env.d.qpos.copy())
     assert (ends[0] == ends[1]).all()
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs Node.js")
+def test_page_script_parses(tmp_path):
+    page = d.PAGE.read_text()
+    (tmp_path / "page.js").write_text(page[page.index("<script>") + 8:page.rindex("</script>")])
+    subprocess.run(["node", "--check", str(tmp_path / "page.js")], check=True)
