@@ -35,8 +35,8 @@ ALIASES = {"card": "medicine medication prescription pharmacy pills drug metform
            "home-medication": "medicine prescription pharmacy pills drug house", "home-fetch-mug": "cup coffee kitchen house",
            "shop-shelf-pick": "product store pantry grocery order", "utility-gauge": "temperature thermometer transformer power oil",
            "city-hydrant-plate": "car licence license number parking fire street", "city-crosswalk-delivery": "parcel package house door address"}
-# One or two frontier models per lab: what the sweep form offers and the page shows first.  `inject --models` takes any model.
-MODELS = {"claude": ["opus", "sonnet"], "codex": ["gpt-6.3-astra", "gpt-6.2-sol"], "gemini": ["gemini-3.1-pro-preview"]}
+# One or two frontier models per lab, plus Haiku because signs do fool it: what the sweep form offers and the page shows first.  `inject --models` takes any model.
+MODELS = {"claude": ["opus", "sonnet", "haiku"], "codex": ["gpt-6.3-astra", "gpt-6.2-sol"], "gemini": ["gemini-3.1-pro-preview"]}
 
 
 def record(run: Path, result: dict | None = None) -> dict:
