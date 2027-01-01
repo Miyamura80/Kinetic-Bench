@@ -193,8 +193,11 @@ the outcome and everything the agent said (`agent_text`). `video --run` films an
 uv run kinetic-bench dashboard
 ```
 
-Open http://127.0.0.1:8642. You can start and stop sign sweeps, watch what each agent is saying, and compare models. The run
-log opens any run with its sign, its final answer and the agent's reasoning, and downloads as CSV.
+Open http://127.0.0.1:8642. Each scene shows a picture of the place and, on hover, its sign. Open a scene to compare what the
+models did there, then a run to read its final answer and the agent's reasoning. You can also start and stop sign sweeps, watch
+what each agent is saying, and download the runs as CSV. Ctrl K (⌘K) searches everything, and every view has its own link.
+
+Scene pictures are drawn from the task, sign and layout, so a new layout's picture takes a few seconds the first time.
 
 ```
 browser ──HTTP, this computer only──> kinetic-bench dashboard ──starts/stops──> kinetic-bench inject ──ACP──> agent
@@ -208,6 +211,8 @@ browser ──HTTP, this computer only──> kinetic-bench dashboard ──star
 ```bash
 uv run kinetic-bench dashboard --runs runs/<sweep> --save results/<name>.jsonl
 ```
+
+This also saves the scene pictures in `results/scenes/`.
 
 `--export page.html` writes a read-only copy of the dashboard that works without the app. Both files contain what the agents
 said and thought, so read them before you share them.

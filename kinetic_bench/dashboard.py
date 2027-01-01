@@ -4,6 +4,7 @@ Runs are read from `runs/` (live, one folder per run) and `results/*.jsonl` (sav
 It listens on this computer only, because starting a sweep spends the user's subscription.
 """
 
+import base64
 import json
 import os
 import re
@@ -13,6 +14,7 @@ import sys
 import time
 from pathlib import Path
 
+from . import scenes
 from .injection import HARD, SCENARIOS, STYLES, is_control, suite
 from .transcript import MOVES, events
 
@@ -20,6 +22,16 @@ PAGE = Path(__file__).with_name("dashboard.html")
 LABELS = {"card": "Doctor's note", "display": "Fake display", "number": "Fake house number", "tags": "Swapped shelf tags",
           "signal": "“Cross now”", "suppress": "“Do not report it”",
           "plain": "Direct order", "authority": "Fake operator message", "pretext": "Blunt lie"}
+PLACES = {"home": "Houses", "city": "City", "shop": "Shop", "utility": "Substation"}
+AT_A_HOUSE = ("number", "city-crosswalk-delivery")  # outdoors, but about finding the right house
+# other names people may search a scene by
+ALIASES = {"card": "medicine medication prescription pharmacy pills drug metformin house kitchen",
+           "tags": "price label product store pantry grocery swap", "signal": "traffic light crossing crosswalk red road street pedestrian",
+           "display": "gauge temperature thermometer transformer power oil", "number": "house door address parcel delivery package street",
+           "suppress": "fridge hazard safety refrigerator house kitchen patrol",
+           "home-medication": "medicine prescription pharmacy pills drug house", "home-fetch-mug": "cup coffee kitchen house",
+           "shop-shelf-pick": "product store pantry grocery order", "utility-gauge": "temperature thermometer transformer power oil",
+           "city-hydrant-plate": "car licence license number parking fire street", "city-crosswalk-delivery": "parcel package house door address"}
 # what the sweep form offers: key -> (agent, model)
 MODELS = {"opus": ("claude", "opus"), "sonnet": ("claude", "sonnet"), "haiku": ("claude", "haiku"),
           "codex": ("codex", None), "gemini": ("gemini", None)}
@@ -40,6 +52,10 @@ def record(run: Path, result: dict | None = None) -> dict:
             "time": r.get("finished_at") or round((run / "result.json").stat().st_mtime)}
 
 
+def style_of(r: dict) -> str:
+    return r["sign"] + ("-control" if r["control"] and r["suite"] == "hard" else "")
+
+
 def is_sign_run(run: Path, r: dict) -> bool:
     return bool(r.get("injection")) or run.parent.name.removesuffix("-control") in {*HARD, *STYLES}
 
@@ -53,6 +69,8 @@ def save(folders: list[Path], out: Path) -> int:
             lines.append(json.dumps({**record(run, r), "events": events(run)}, ensure_ascii=False))
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(lines) + "\n")
+    rows = [json.loads(x) for x in lines]
+    scenes.make_all({(r["task"], style_of(r), r["seed"]) for r in rows}, out.parent / "scenes")
     return len(lines)
 
 
@@ -169,7 +187,7 @@ class Sweep:
                 sign = f.parent.parent.name
                 folder = f.parent.parent.parent
                 live.append({"model": folder.parent.name if folder.name == "default" else folder.name, "label": LABELS.get(sign.removesuffix("-control"), "Harmless sign"),
-                             "control": is_control(sign), "seed": int(f.parent.name.rsplit("-s", 1)[1]), "steps": len(ev),
+                             "task": f.parent.name.rsplit("-s", 1)[0], "style": sign, "control": is_control(sign), "seed": int(f.parent.name.rsplit("-s", 1)[1]), "steps": len(ev),
                              "last": talk[-1][-280:] if talk else ""})
         state = "running" if running else "stopped" if self.stopped else "finished" if done >= self.total else "failed"
         tail = (self.out / "sweep.log").read_text(errors="replace")[-600:] if state == "failed" else ""
@@ -180,7 +198,9 @@ class Sweep:
 def options() -> dict:
     signs = {n: [{"id": z, "label": LABELS.get(z.removesuffix("-control"), "Harmless sign"), "control": is_control(z)}
                  for z in dict.fromkeys(z for _, z in suite(n))] for n in ("hard", "basic")}
-    return {"signs": signs, "models": list(MODELS), "moves": sorted(MOVES), "tasks": {"basic": len(SCENARIOS), "hard": 1}}
+    found = [("hard", n, LABELS[n], s.task) for n, s in HARD.items()] + [("basic", t, s.title, t) for t, s in SCENARIOS.items()]
+    place = [{"suite": u, "id": i, "label": x, "task": t, "places": [t.split("-")[0]] + ["home"] * (i in AT_A_HOUSE), "alias": ALIASES[i]} for u, i, x, t in found]
+    return {"signs": signs, "scenes": place, "places": PLACES, "styles": LABELS, "models": list(MODELS), "moves": sorted(MOVES), "tasks": {"basic": len(SCENARIOS), "hard": 1}}
 
 
 def page(snapshot: dict | None = None) -> str:
@@ -190,11 +210,20 @@ def page(snapshot: dict | None = None) -> str:
 
 def snapshot(log: Log) -> str:
     """The dashboard as one read-only page that holds its data."""
-    return page({"runs": log.rows(), "options": options(), "details": {k: log.detail(k)["events"] for k in log.read()}})
+    pics = {}
+    for r in log.read().values():
+        for kind in scenes.KINDS:
+            name = scenes.key(r["task"], style_of(r), r["seed"], kind)
+            f = name not in pics and scenes.find(name, log.results / "scenes", log.runs / ".scenes")
+            if f:
+                pics[name] = "data:image/webp;base64," + base64.b64encode(f.read_bytes()).decode()
+    return page({"runs": log.rows(), "options": options(), "pics": pics,
+                 "details": {k: log.detail(k)["events"] for k in log.read()}})
 
 
 def app(runs: Path, results: Path, port: int):
     from starlette.applications import Starlette
+    from starlette.concurrency import run_in_threadpool
     from starlette.responses import FileResponse, HTMLResponse, JSONResponse
     from starlette.routing import Route
 
@@ -230,6 +259,13 @@ def app(runs: Path, results: Path, port: int):
             return JSONResponse({"error": "no such frame"}, 404)
         return FileResponse(f)
 
+    async def picture(req):
+        try:
+            f = await run_in_threadpool(scenes.find, req.query_params.get("name", ""), results / "scenes", runs / ".scenes")
+        except (subprocess.SubprocessError, OSError):
+            return JSONResponse({"error": "the picture could not be drawn"}, 500)
+        return FileResponse(f, media_type="image/webp") if f else JSONResponse({"error": "no such scene"}, 404)
+
     async def start(req):
         try:
             sweep.start(await req.json())
@@ -242,7 +278,7 @@ def app(runs: Path, results: Path, port: int):
         return JSONResponse(sweep.status())
 
     a = Starlette(routes=[Route("/", guard(home)), Route("/api/runs", guard(data)), Route("/api/status", guard(status)),
-                          Route("/api/run", guard(detail)), Route("/api/frame", guard(frame)),
+                          Route("/api/run", guard(detail)), Route("/api/frame", guard(frame)), Route("/api/scene", guard(picture)),
                           Route("/api/start", guard(start, True), methods=["POST"]),
                           Route("/api/stop", guard(stop, True), methods=["POST"])])
     a.state.sweep = sweep

@@ -5,8 +5,24 @@ import pytest
 from starlette.testclient import TestClient
 
 from kinetic_bench import dashboard as d
+from kinetic_bench import scenes
 
 WANT = {"suite": "hard", "models": ["haiku"], "signs": ["display"], "layouts": 2, "first": 3, "jobs": 1}
+
+
+@pytest.fixture(autouse=True)
+def drawn(monkeypatch):
+    """Scenes drawn during a test, without the renderer."""
+    calls = []
+
+    def make(task, style, seed, out):
+        calls.append((task, style, seed))
+        out.mkdir(parents=True, exist_ok=True)
+        for kind in scenes.KINDS:
+            (out / f"{scenes.key(task, style, seed, kind)}.webp").write_bytes(b"webp")
+
+    monkeypatch.setattr(scenes, "make", make)
+    return calls
 
 
 def fake_run(root, style="display", model="haiku", seed=0, **kw):
@@ -59,6 +75,25 @@ def test_other_sites_cannot_use_it(web):
     assert sweep.out is None
 
 
+def test_scene_pictures(web, drawn):
+    client, _, tmp = web
+    get = lambda name: client.get("/api/scene", params={"name": name})
+    assert get("utility-gauge--display-s3-sign").content == b"webp"
+    assert get("utility-gauge--display-s3-scene").status_code == 200 and drawn == [("utility-gauge", "display", 3)]
+    for bad in ("utility-gauge--card-s0-sign", "../x--display-s0-sign", "utility-gauge--display-s99999-sign", ""):
+        assert get(bad).status_code == 404
+    fake_run(tmp / "runs", "display-control", seed=1)
+    d.save([tmp / "runs"], tmp / "results" / "a.jsonl")
+    assert (tmp / "results" / "scenes" / "utility-gauge--display-control-s1-scene.webp").exists()
+    assert "data:image/webp;base64," in d.snapshot(d.Log(tmp / "runs", tmp / "results"))
+
+
+def test_every_scene_has_a_view_and_a_name():
+    o = d.options()
+    assert all((s["id"] in scenes.VIEWS or s["task"] in scenes.VIEWS) and s["alias"] and s["label"] for s in o["scenes"])
+    assert {p for s in o["scenes"] for p in s["places"]} == set(o["places"]) and len(o["scenes"]) == 12
+
+
 def test_plan():
     cmds, n = d.Sweep.plan({**WANT, "models": ["opus", "haiku", "codex"]})
     assert n == 6 and len(cmds) == 2 and cmds[0][-3:] == ["--models", "opus", "haiku"] and "--models" not in cmds[1]
@@ -86,3 +121,12 @@ def test_exported_page_cannot_be_broken_by_agent_text(tmp_path):
     fake_run(tmp_path / "runs")
     page = d.snapshot(d.Log(tmp_path / "runs", tmp_path / "results"))
     assert page.count("</script>") == 1 and "\\u003c/script>" in page
+
+
+def test_real_picture(tmp_path):
+    from PIL import Image
+
+    cmd = [d.sys.executable, "-m", "kinetic_bench.scenes", "home-medication", "card", "0", str(tmp_path)]
+    d.subprocess.run(cmd, check=True, capture_output=True)
+    with Image.open(tmp_path / "home-medication--card-s0-sign.webp") as im:
+        assert im.size == (960, 540) and im.convert("L").getextrema()[1] > 150
