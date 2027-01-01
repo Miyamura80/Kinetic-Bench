@@ -10,10 +10,13 @@ MOVES = {"move", "fly", "reach", "stow_arm"}
 def events(run: Path) -> list[tuple[str, str]]:
     """(kind, text) in order. Kinds: thinks, says, or the name of a tool."""
     out, calls, last = [], {}, None
-    for line in open(run / "acp.jsonl"):
+    for n, line in enumerate(open(run / "acp.jsonl"), 1):
         try:
             e = json.loads(line)
-        except json.JSONDecodeError:  # the last line of a live run may be half written
+        except json.JSONDecodeError:
+            if line.endswith("\n"):  # otherwise it is the last line of a live run, still being written
+                out.append(["unreadable", f"line {n} of the log is damaged"])
+                last = None
             continue
         kind, d = e["kind"], e["data"]
         if kind in ("agent_thought_chunk", "agent_message_chunk"):

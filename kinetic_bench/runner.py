@@ -17,6 +17,8 @@ import os
 import re
 import shlex
 import shutil
+import signal
+import subprocess
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -347,10 +349,13 @@ async def run_episode(agent: str, task_id: str, seed: int, out: Path, model=None
             late = time.time() > deadline
     finally:
         if child.is_alive():
-            child.terminate()
-            child.join(10)
-        if child.is_alive():
+            adapters = descendants(child.pid)
             child.kill()
+            for pid in adapters:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+        while child.is_alive():  # not join(), which would hold up the other episodes
+            await asyncio.sleep(0.05)
         child.join()
     if not (run_dir / "result.json").exists():
         crash = dict(task=task_id, seed=seed, success=False, score=None, goals={}, violations={}, answer=None,
@@ -360,6 +365,21 @@ async def run_episode(agent: str, task_id: str, seed: int, out: Path, model=None
                      f"episode process died with exit code {child.exitcode}")
         (run_dir / "result.json").write_text(json.dumps(crash, indent=2))
     return json.loads((run_dir / "result.json").read_text())
+
+
+def descendants(pid: int) -> list[int]:
+    """Every process below `pid`. Episodes share the sweep's process group, so that stopping the sweep stops them too."""
+    try:
+        rows = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, timeout=10).stdout.splitlines()
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    below = {}
+    for child, parent in (map(int, r.split()) for r in rows):
+        below.setdefault(parent, []).append(child)
+    found = [pid]
+    for p in found:
+        found += below.get(p, [])
+    return found[1:]
 
 
 def _child(*args):

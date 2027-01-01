@@ -80,10 +80,18 @@ def test_dead_episode_process_voids_only_that_episode(tmp_path):
 
 
 def test_hanging_adapter_is_stopped(tmp_path, monkeypatch):
-    monkeypatch.setattr(runner, "GRACE", 1)
-    stuck = shlex.join([sys.executable, "-c", "import time; time.sleep(300)"])
+    monkeypatch.setattr(runner, "GRACE", 12)
+    seen = tmp_path / "pids"
+    stuck = shlex.join([sys.executable, "-c", f"""if True:
+        import os, signal, subprocess, time
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        helper = subprocess.Popen(["sleep", "300"])
+        open({str(seen)!r}, "w").write(f"{{os.getpid()}},{{helper.pid}}")
+        time.sleep(300)"""])
     r = asyncio.run(run_episode(stuck, "home-hazard-patrol", 0, tmp_path, timeout=3))
     assert not r["valid"] and "time limit" in r["void_reason"]
+    left = subprocess.run(["ps", "-o", "stat=", "-p", seen.read_text()], capture_output=True, text=True).stdout.split()
+    assert all(s.startswith("Z") for s in left), "the adapter or its helper outlived the episode"
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")

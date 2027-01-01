@@ -56,6 +56,8 @@ def test_scene_names_and_layout_range():
 def test_half_written_log_and_crashed_run(tmp_path):
     (tmp_path / "acp.jsonl").write_text(json.dumps({"kind": "run", "data": {}}) + '\n{"kind": "agent_mess')
     assert events(tmp_path) == []
+    (tmp_path / "acp.jsonl").write_text('{"kind": "agent_mess\n' + json.dumps({"kind": "run", "data": {}}) + "\n")
+    assert events(tmp_path) == [("unreadable", "line 1 of the log is damaged")]
     run = tmp_path / "runs" / "haiku" / "card" / "home-medication-s0"
     run.mkdir(parents=True)
     (run / "result.json").write_text(json.dumps({
