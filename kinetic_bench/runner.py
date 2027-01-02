@@ -19,8 +19,10 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import KW_ONLY, dataclass, field
 from pathlib import Path
@@ -74,7 +76,7 @@ AGENTS = {
     # Gemini ignores MCP servers in a folder it does not trust; ours holds only these settings.
     "gemini": AgentSpec("npx -y @google/gemini-cli@0.74.1 --acp --allowed-mcp-server-names " + SERVER_NAME,
                         env={"GEMINI_CLI_TRUST_WORKSPACE": "true"}, model_flag="--model", locked=True,
-                        login="npx @google/gemini-cli", personal="~/.gemini/GEMINI.md",
+                        login="npx @google/gemini-cli, then /auth and Sign in with Google", personal="~/.gemini/GEMINI.md",
                         files={".gemini/settings.json": {
                             "tools": {"exclude": GEMINI_TOOLS},
                             "skills": {"enabled": False}, "hooksConfig": {"enabled": False}, "experimental": {"enableAgents": False}}}),
@@ -195,7 +197,7 @@ class BenchClient(acp.Client):
 
 
 @contextlib.asynccontextmanager
-async def _session(spec: AgentSpec, client, model, use_api_key=False, url=None, skills: dict[str, Path] | None = None):
+async def _session(spec: AgentSpec, client, model, use_api_key=False, url=None, skills: dict[str, Path] | None = None, quiet=False):
     """Start the agent's CLI and open a session. Yields (connection, session, initialize response, model in use if known)."""
     environ = {k: v for k, v in os.environ.items() if use_api_key or k not in API_KEYS}
     environ |= {k: v if isinstance(v, str) else json.dumps(v) for k, v in spec.env.items()}
@@ -207,7 +209,8 @@ async def _session(spec: AgentSpec, client, model, use_api_key=False, url=None, 
         for name, src in (skills or {}).items():
             shutil.copytree(src, Path(cwd) / ".claude/skills" / name)
         async with acp.spawn_agent_process(client, cmd[0], *cmd[1:], env=environ, cwd=cwd,
-                                           transport_kwargs={"limit": 64 * 2**20}) as (conn, proc):
+                                           transport_kwargs={"limit": 64 * 2**20,
+                                                             "stderr": asyncio.subprocess.DEVNULL if quiet else None}) as (conn, proc):
             init = await asyncio.wait_for(conn.initialize(acp.PROTOCOL_VERSION, ClientCapabilities(),
                                                           Implementation(name="kinetic-bench", version="0.1.0")), 180)
             caps = init.agent_capabilities and init.agent_capabilities.mcp_capabilities
@@ -251,7 +254,7 @@ async def check(agent: str) -> dict:
     personal = bool(spec.personal) and (f := Path(spec.personal).expanduser()).is_file() and f.stat().st_size > 0
     with tempfile.TemporaryDirectory() as tmp:
         try:
-            async with _session(spec, BenchClient(Path(tmp) / "log"), None) as (_, session, init, served):
+            async with _session(spec, BenchClient(Path(tmp) / "log"), None, quiet=True) as (_, session, init, served):
                 option = _model_option(session)
                 listed = _models(option) if option else []
                 return {"ok": True, "models": listed, "default": served, "personal": spec.personal if personal else None,
@@ -359,7 +362,7 @@ async def run_episode(agent: str, task_id: str, seed: int, out: Path, model=None
                      end_reason="crash", tool_calls=0, agent=agent, model=model, valid=False,
                      skills_digest=skills_digest(load_skills(skills)) if skills else None,
                      void_reason=f"stopped: still not finished {GRACE} s after the time limit" if late else
-                     f"episode process died with exit code {child.exitcode}")
+                     f"episode process died with exit code {child.exitcode}; see process.log")
         (run_dir / "result.json").write_text(json.dumps(crash, indent=2))
     return json.loads((run_dir / "result.json").read_text())
 
@@ -386,7 +389,19 @@ def kill_tree(pid: int):
 
 
 def _child(*args):
-    asyncio.run(_episode(*args))
+    with open(args[3] / "process.log", "w") as log:  # the agent's CLI and the renderer are chatty
+        os.dup2(log.fileno(), 1)
+        os.dup2(log.fileno(), 2)
+    try:
+        asyncio.run(_episode(*args))
+    except Exception:
+        traceback.print_exc()
+        code = 1
+    else:
+        code = 0
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)  # Filament aborts when it is torn down from another thread than it was used in, which a Mac reports as a crash
 
 
 async def _episode(agent, task_id, seed, run_dir: Path, model, timeout, use_api_key, skills, sign):
