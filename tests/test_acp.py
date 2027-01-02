@@ -80,6 +80,14 @@ def test_dead_episode_process_voids_only_that_episode(tmp_path):
     assert other["valid"] and other["tool_calls"] == 2
 
 
+def test_chatter_goes_to_a_log(tmp_path, capfd):
+    noisy = f"import os; os.write(2, b'connector chatter'); exec(open({str(Path(__file__).parent / 'scripted_agent.py')!r}).read())"
+    cmd = shlex.join([sys.executable, "-c", noisy, json.dumps([["look", {}], ["finish", {}]])])
+    assert asyncio.run(run_episode(cmd, "home-hazard-patrol", 0, tmp_path, timeout=60))["valid"]
+    assert "chatter" not in "".join(capfd.readouterr())
+    assert "connector chatter" in (tmp_path / "home-hazard-patrol-s0/process.log").read_text()
+
+
 def stuck_agent(seen: Path) -> str:
     """An adapter that never answers, ignores polite requests to stop and has a helper of its own."""
     return shlex.join([sys.executable, "-c", f"""if True:

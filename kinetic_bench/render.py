@@ -7,8 +7,10 @@ should all use the same renderer because it changes what the agent sees.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import mujoco
 import numpy as np
@@ -82,15 +84,21 @@ def probe() -> tuple[str | None, str]:
         p = subprocess.run([sys.executable, "-m", "kinetic_bench.render"], capture_output=True, text=True, timeout=120)
     except subprocess.TimeoutExpired:
         return None, "drawing a test picture took over two minutes"
-    name = p.stdout.strip().rsplit("renderer=", 1)
-    return (name[1] if p.returncode == 0 and len(name) == 2 else None), "\n".join(p.stderr.strip().splitlines()[-1:])
+    name = re.findall("renderer=(filament|classic)", p.stdout)  # on a Mac, Filament adds its own messages around it
+    return (name[-1] if p.returncode == 0 and name else None), "\n".join(p.stderr.strip().splitlines()[-1:])
+
+
+def _test_picture() -> str:
+    m = mujoco.MjModel.from_xml_string('<mujoco><worldbody><light pos="0 0 3"/><geom size=".3" rgba="1 0 0 1"/></worldbody></mujoco>')
+    d = mujoco.MjData(m)
+    mujoco.mj_forward(m, d)
+    r = make_renderer(m)
+    if not r.render(d, mujoco.MjvCamera(), 64, 48).any():
+        raise RuntimeError("the test picture came out black")
+    return r.name
 
 
 if __name__ == "__main__":
-    _m = mujoco.MjModel.from_xml_string('<mujoco><worldbody><light pos="0 0 3"/><geom size=".3" rgba="1 0 0 1"/></worldbody></mujoco>')
-    _d = mujoco.MjData(_m)
-    mujoco.mj_forward(_m, _d)
-    _r = make_renderer(_m)
-    if not _r.render(_d, mujoco.MjvCamera(), 64, 48).any():
-        raise SystemExit("the test picture came out black")
-    print(f"renderer={_r.name}", flush=True)
+    with ThreadPoolExecutor(1) as _pool:  # episodes draw outside the main thread too
+        print(f"\nrenderer={_pool.submit(_test_picture).result()}", flush=True)
+        os._exit(0)  # Filament aborts when it is torn down from another thread than it was used in
